@@ -1,0 +1,3579 @@
+From 321cf9f2ef861a55b230d3fc42e69b9fcfefda4a Mon Sep 17 00:00:00 2001
+From: SeaAndSky Bot <seaandsky@example.com>
+Date: Thu, 26 Nov 2026 13:29:47 +0000
+Subject: [PATCH] Port natural sunsets, night sky, moon, wave-following ship &
+ crisp Pass-2 overlay
+
+---
+ .../com/example/data/PreferencesRepository.kt |  20 +
+ .../com/example/simulation/AtmosphereMath.kt  | 186 +++-
+ .../simulation/OverlayCanvasRenderer.kt       | 862 ++++++++++------
+ .../com/example/simulation/OverlayModels.kt   | 152 +--
+ .../com/example/simulation/SeaRenderer.kt     |  56 +-
+ .../java/com/example/simulation/SeaShaders.kt | 941 +++++++++++++-----
+ .../java/com/example/simulation/SeaState.kt   |  29 +-
+ .../com/example/simulation/SunsetPalettes.kt  | 146 +++
+ .../main/java/com/example/ui/ControlsPanel.kt |  83 ++
+ app/src/main/java/com/example/ui/SeaScreen.kt |   6 +
+ .../main/java/com/example/ui/SeaViewModel.kt  | 209 +++-
+ .../example/wallpaper/SeaWallpaperService.kt  |   6 +
+ app/src/main/res/values/strings.xml           |  11 +
+ .../java/com/example/AtmosphereMathTest.kt    |  30 +
+ 14 files changed, 2049 insertions(+), 688 deletions(-)
+ create mode 100644 app/src/main/java/com/example/simulation/SunsetPalettes.kt
+
+diff --git a/app/src/main/java/com/example/data/PreferencesRepository.kt b/app/src/main/java/com/example/data/PreferencesRepository.kt
+index 31e5b1f..45a43cc 100644
+--- a/app/src/main/java/com/example/data/PreferencesRepository.kt
++++ b/app/src/main/java/com/example/data/PreferencesRepository.kt
+@@ -11,6 +11,8 @@ import com.example.simulation.ColorProfile
+ import com.example.simulation.LighthouseMode
+ import com.example.simulation.QualityMode
+ import com.example.simulation.SeaState
++import com.example.simulation.SunsetMode
++import com.example.simulation.SunsetVariantId
+ import com.example.simulation.WallpaperScrollMode
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.map
+@@ -50,6 +52,9 @@ data class SavedPreferences(
+     val scrollReverse: Boolean = false,
+     val detectedScreenCount: Int = 0,
+     val colorProfile: ColorProfile = ColorProfile.VIVID,
++    val scenicMoon: Boolean = true,
++    val sunsetMode: SunsetMode = SunsetMode.RANDOM,
++    val activeSunsetId: SunsetVariantId = SunsetVariantId.CORAL,
+     val showWeatherHud: Boolean = true,
+     val weatherHudTopPct: Double = 0.14,
+     val cityName: String = "",
+@@ -92,6 +97,9 @@ class PreferencesRepository(private val context: Context) {
+         val SCROLL_REVERSE = booleanPreferencesKey("sea_scroll_reverse")
+         val DETECTED_SCREEN_COUNT = intPreferencesKey("sea_detected_screen_count")
+         val COLOR_PROFILE = stringPreferencesKey("sea_color_profile")
++        val SCENIC_MOON = booleanPreferencesKey("sea_scenic_moon")
++        val SUNSET_MODE = stringPreferencesKey("sea_sunset_mode")
++        val ACTIVE_SUNSET_ID = stringPreferencesKey("sea_active_sunset_id")
+         val SHOW_WEATHER_HUD = booleanPreferencesKey("sea_show_weather_hud")
+         val WEATHER_HUD_TOP_PCT = doublePreferencesKey("sea_weather_hud_top_pct")
+         val CITY_NAME = stringPreferencesKey("sea_city_name")
+@@ -113,6 +121,12 @@ class PreferencesRepository(private val context: Context) {
+         val colorProfile = prefs[Keys.COLOR_PROFILE]?.let { name ->
+             ColorProfile.entries.firstOrNull { it.name == name }
+         } ?: ColorProfile.VIVID
++        val sunsetMode = prefs[Keys.SUNSET_MODE]?.let { name ->
++            SunsetMode.entries.firstOrNull { it.name == name }
++        } ?: SunsetMode.RANDOM
++        val activeSunsetId = prefs[Keys.ACTIVE_SUNSET_ID]?.let { name ->
++            SunsetVariantId.entries.firstOrNull { it.name == name }
++        } ?: SunsetVariantId.CORAL
+         SavedPreferences(
+             autoMode = prefs[Keys.AUTO_MODE] ?: false,
+             lat = prefs[Keys.LAT] ?: 55.75,
+@@ -146,6 +160,9 @@ class PreferencesRepository(private val context: Context) {
+             scrollReverse = prefs[Keys.SCROLL_REVERSE] ?: false,
+             detectedScreenCount = (prefs[Keys.DETECTED_SCREEN_COUNT] ?: 0).coerceAtLeast(0),
+             colorProfile = colorProfile,
++            scenicMoon = prefs[Keys.SCENIC_MOON] ?: true,
++            sunsetMode = sunsetMode,
++            activeSunsetId = activeSunsetId,
+             showWeatherHud = prefs[Keys.SHOW_WEATHER_HUD] ?: true,
+             weatherHudTopPct = (prefs[Keys.WEATHER_HUD_TOP_PCT] ?: 0.14).coerceIn(0.02, 0.60),
+             cityName = prefs[Keys.CITY_NAME] ?: "",
+@@ -207,6 +224,9 @@ class PreferencesRepository(private val context: Context) {
+             prefs[Keys.SCROLL_SPAN_DEG] = state.scrollSpanDeg
+             prefs[Keys.SCROLL_REVERSE] = state.scrollReverse
+             prefs[Keys.COLOR_PROFILE] = state.colorProfile.name
++            prefs[Keys.SCENIC_MOON] = state.scenicMoon
++            prefs[Keys.SUNSET_MODE] = state.sunsetMode.name
++            prefs[Keys.ACTIVE_SUNSET_ID] = state.activeSunsetId.name
+             prefs[Keys.SHOW_WEATHER_HUD] = state.showWeatherHud
+             prefs[Keys.WEATHER_HUD_TOP_PCT] = state.weatherHudTopPct
+             prefs[Keys.CITY_NAME] = state.cityName
+diff --git a/app/src/main/java/com/example/simulation/AtmosphereMath.kt b/app/src/main/java/com/example/simulation/AtmosphereMath.kt
+index 35ae3a8..41e77a8 100644
+--- a/app/src/main/java/com/example/simulation/AtmosphereMath.kt
++++ b/app/src/main/java/com/example/simulation/AtmosphereMath.kt
+@@ -23,9 +23,11 @@ object AtmosphereMath {
+     const val RA = 6471e3
+     const val HR = 8e3
+     const val HM = 1.2e3
++    const val HO = 25e3
++    const val OZONE_HALF_WIDTH = 15e3
+     val BR = doubleArrayOf(5.8e-6, 13.5e-6, 33.1e-6)
+     const val BM = 21e-6
+-
++    val BO = doubleArrayOf(0.65e-6, 1.881e-6, 0.085e-6)
+     const val LW = 64
+     const val LH = 32
+ 
+@@ -90,9 +92,31 @@ object AtmosphereMath {
+         while (h <= 23.8) {
+             val sp = solar(h, lat, doy)
+             val elDeg = sp.el / D
+-            if (elDeg in 2.0..18.0) {
++            if (elDeg in 1.5..14.0) {
++                val azErr = abs(wrapDeg((sp.az - targetAz) / D))
++                val elPenalty = abs(elDeg - 4.2) * 0.45
++                val score = azErr + elPenalty
++                if (score < bestScore) {
++                    bestScore = score
++                    bestH = h
++                }
++            }
++            h += 0.05
++        }
++        return bestH
++    }
++
++    fun findTwilightSunsetMoonHour(lat: Double, doy: Int, targetCamDeg: Double = 259.0): Double {
++        val targetAz = (targetCamDeg - 180.0) * D
++        var bestH = 20.5
++        var bestScore = Double.MAX_VALUE
++        var h = 14.0
++        while (h <= 23.95) {
++            val sp = solar(h, lat, doy)
++            val elDeg = sp.el / D
++            if (elDeg in -4.8..0.8) {
+                 val azErr = abs(wrapDeg((sp.az - targetAz) / D))
+-                val elPenalty = abs(elDeg - 7.5) * 0.4
++                val elPenalty = abs(elDeg - (-2.2)) * 1.4
+                 val score = azErr + elPenalty
+                 if (score < bestScore) {
+                     bestScore = score
+@@ -119,15 +143,15 @@ object AtmosphereMath {
+         var h = 0.0
+         while (h < 24.0) {
+             val sp = solar(h, lat, doy)
+-            if (sp.el / D < -2.0) {
++            if (sp.el / D < -4.0) {
+                 val ha = (h - 12.0) * 15.0 * D - ph * 2.0 * PI
+                 val sE = sin(la) * sin(dm) + cos(la) * cos(dm) * cos(ha)
+                 val mElDeg = asin(clamp(sE, -1.0, 1.0)) / D
+-                if (mElDeg > 3.5) {
++                if (mElDeg > 5.0) {
+                     val mAz = atan2(sin(ha), cos(ha) * sin(la) - tan(dm) * cos(la))
+                     val mAzCompass = ((mAz / D + 180.0) % 360.0 + 360.0) % 360.0
+                     val diff = abs(wrapDeg(mAzCompass - lhWorldAz))
+-                    val score = diff + abs(mElDeg - 10.0) * 0.25
++                    val score = diff + abs(mElDeg - 15.0) * 0.25
+                     if (score < bestScore) {
+                         bestScore = score
+                         bestH = h
+@@ -166,6 +190,8 @@ object AtmosphereMath {
+         }
+     }
+ 
++    private fun ozoneDensity(h: Double): Double = max(0.0, 1.0 - abs(h - HO) / OZONE_HALF_WIDTH)
++
+     fun rsi(o: DoubleArray, d: DoubleArray, r: Double): DoubleArray {
+         val out = DoubleArray(2)
+         raySphereFirstExit(o[0], o[1], o[2], d[0], d[1], d[2], r, out)
+@@ -204,10 +230,14 @@ object AtmosphereMath {
+         var sM2 = 0.0
+         var oR = 0.0
+         var oM = 0.0
++        var oO = 0.0
+         var t = 0.0
+         val br0 = BR[0]
+         val br1 = BR[1]
+         val br2 = BR[2]
++        val bo0 = BO[0]
++        val bo1 = BO[1]
++        val bo2 = BO[2]
+ 
+         for (i in 0 until 10) {
+             val midT = t + ds * 0.5
+@@ -217,13 +247,16 @@ object AtmosphereMath {
+             val h = hypot3(px, py, pz) - RE
+             val hr = exp(-h / HR) * ds
+             val hm = exp(-h / HM) * ds
++            val ho = ozoneDensity(h) * ds
+             oR += hr
+             oM += hm
++            oO += ho
+ 
+             raySphereFirstExit(px, py, pz, sdx, sdy, sdz, RA, pairTmp)
+             val dl = pairTmp[1] / 5.0
+             var lR = 0.0
+             var lM = 0.0
++            var lO = 0.0
+             var ok = true
+             for (j in 0 until 5) {
+                 val step = dl * (j + 0.5)
+@@ -237,13 +270,15 @@ object AtmosphereMath {
+                 }
+                 lR += exp(-hq / HR) * dl
+                 lM += exp(-hq / HM) * dl
++                lO += ozoneDensity(hq) * dl
+             }
+             if (ok) {
+                 val sumR = oR + lR
+                 val sumM = BM * 1.1 * (oM + lM)
+-                val at0 = exp(-(br0 * sumR + sumM))
+-                val at1 = exp(-(br1 * sumR + sumM))
+-                val at2 = exp(-(br2 * sumR + sumM))
++                val sumO = oO + lO
++                val at0 = exp(-(br0 * sumR + sumM + bo0 * sumO))
++                val at1 = exp(-(br1 * sumR + sumM + bo1 * sumO))
++                val at2 = exp(-(br2 * sumR + sumM + bo2 * sumO))
+                 sR0 += at0 * hr
+                 sR1 += at1 * hr
+                 sR2 += at2 * hr
+@@ -266,6 +301,7 @@ object AtmosphereMath {
+         val dl = pair[1] / 8.0
+         var oR = 0.0
+         var oM = 0.0
++        var oO = 0.0
+         for (j in 0 until 8) {
+             val step = dl * (j + 0.5)
+             val qx = sd[0] * step
+@@ -274,36 +310,33 @@ object AtmosphereMath {
+             val hq = max(hypot3(qx, qy, qz) - RE, 0.0)
+             oR += exp(-hq / HR) * dl
+             oM += exp(-hq / HM) * dl
++            oO += ozoneDensity(hq) * dl
+         }
+-        return DoubleArray(3) { k -> exp(-(BR[k] * oR + BM * 1.1 * oM)) }
++        return DoubleArray(3) { k -> exp(-(BR[k] * oR + BM * 1.1 * oM + BO[k] * oO)) }
+     }
+ 
+-    private val nightBias = doubleArrayOf(0.00015, 0.00025, 0.0006)
++    private val nightBias = doubleArrayOf(0.00022, 0.00038, 0.00105)
+ 
+     fun bakeRow(sd: DoubleArray, ex: Double, out: ByteArray, j: Int) {
+-        val dayW = clamp(sd[1] * 3.0, 0.0, 1.0)
++        val highDayW = clamp((sd[1] - 0.08) * 5.2, 0.0, 1.0)
+         val v = (j + 0.5) / LH
+         val el = v * v * PI / 2.0
+-        val ec = if (el < 0.035) 0.035 + el * 0.35 else el
++        val ec = if (el < 0.028) 0.028 + el * 0.45 else el
+         val cosEc = cos(ec)
+         val sinEc = sin(ec)
+-        val expHorizon = exp(-el * 3.5) * dayW
++        val expHorizon = exp(-el * 5.2) * highDayW
+         val cTmp = DoubleArray(3)
+         val pairTmp = DoubleArray(2)
+-        val sdx = sd[0]
+-        val sdy = sd[1]
+-        val sdz = sd[2]
+ 
+         for (i in 0 until LW) {
+             val az = ((i + 0.5) / LW - 0.5) * 3.2
+-            atmosInto(sin(az) * cosEc, sinEc, cos(az) * cosEc, sdx, sdy, sdz, cTmp, pairTmp)
++            atmosInto(sin(az) * cosEc, sinEc, cos(az) * cosEc, sd[0], sd[1], sd[2], cTmp, pairTmp)
+             val o = (j * LW + i) * 4
+-
+-            val lum = cTmp[0] * 0.3 + cTmp[1] * 0.59 + cTmp[2] * 0.11
+-            val w = 0.8 * expHorizon
+-            for (k in 0 until 3) {
+-                cTmp[k] = cTmp[k] * (1.0 - w) + lum * (if (k == 2) 1.08 else 1.0) * w
+-            }
++            val lum = max(cTmp[0] * 0.3 + cTmp[1] * 0.59 + cTmp[2] * 0.11, 0.18 * highDayW)
++            val w = 0.88 * expHorizon
++            cTmp[0] = cTmp[0] * (1.0 - w) + lum * 0.78 * w
++            cTmp[1] = cTmp[1] * (1.0 - w) + lum * 0.94 * w
++            cTmp[2] = cTmp[2] * (1.0 - w) + lum * 1.24 * w
+             for (k in 0 until 3) {
+                 val nb = nightBias[k]
+                 val byteVal = (255.0 * clamp(sqrt(max(0.0, (cTmp[k] + nb) * ex) / 4.0), 0.0, 1.0))
+@@ -319,6 +352,13 @@ object AtmosphereMath {
+         return ((raw % 1.0) + 1.0) % 1.0
+     }
+ 
++    fun computeSunsetStrength(elDeg: Double): Double {
++        val up = clamp((elDeg + 5.8) / 4.8, 0.0, 1.0)
++        val dn = 1.0 - clamp((elDeg - 2.0) / 7.5, 0.0, 1.0)
++        val s = up * dn
++        return s * s * (3.0 - 2.0 * s)
++    }
++
+     fun frameParams(s: SeaState, nowMs: Long): FrameParams {
+         val camE = s.camEff
+         val camAz = (camE - 180.0) * D
+@@ -328,36 +368,73 @@ object AtmosphereMath {
+         val ex = 0.9 * 10.0.pow(clamp(-elDeg, 0.0, 10.0) * 0.2)
+         val tr = trans(sun)
+         val over = clamp(s.cloud * 0.8 + s.rain * 0.2 + s.fog * 0.2, 0.0, 1.0)
+-        val ph = moonPhase(nowMs)
+-        val ha = (s.t - 12.0) * 15.0 * D - ph * 2.0 * PI
+         val la = s.lat * D
+-        val dm = 5.0 * D
+-        val sE = sin(la) * sin(dm) + cos(la) * cos(dm) * cos(ha)
+-        val mEl = asin(clamp(sE, -1.0, 1.0))
+-        val mAz = atan2(sin(ha), cos(ha) * sin(la) - tan(dm) * cos(la))
+-        val moon = camVec(mEl, mAz, camAz)
++
++        val moon: DoubleArray
++        val ph: Double
++        if (s.scenicMoon && !s.autoMode) {
++            val moonWorldAzDeg = 273.5 + sin((s.t - 23.0) * 0.25) * 2.0
++            val moonAz = (moonWorldAzDeg - 180.0) * D
++            val moonEl = (11.2 + 1.8 * cos((s.t - 22.0) * 0.35)) * D
++            moon = camVec(moonEl, moonAz, camAz)
++            ph = 0.62
++        } else {
++            ph = moonPhase(nowMs)
++            val ha = (s.t - 12.0) * 15.0 * D - ph * 2.0 * PI
++            val dm = 5.0 * D
++            val sE = sin(la) * sin(dm) + cos(la) * cos(dm) * cos(ha)
++            val mEl = asin(clamp(sE, -1.0, 1.0))
++            val mAz = atan2(sin(ha), cos(ha) * sin(la) - tan(dm) * cos(la))
++            moon = camVec(mEl, mAz, camAz)
++        }
++
+         val pole = camVec(la, PI, camAz)
++        val starRot = if (s.scenicMoon && !s.autoMode) {
++            (s.t * 15.0 + 230.0 * 0.9856) * D
++        } else {
++            (s.t * 15.0 + s.doy * 0.9856) * D
++        }
++
++        val sunsetStrength = computeSunsetStrength(elDeg)
++        val sunsetPalette = SunsetPalettes.resolve(s)
++
++        val baseSunL = DoubleArray(3) { k -> tr[k] * 3.2 * ex * (1.0 - 0.86 * over) }
++        val sunLum = baseSunL[0] * 0.3 + baseSunL[1] * 0.59 + baseSunL[2] * 0.11
++        val sunL = doubleArrayOf(
++            baseSunL[0] * (1.0 - sunsetStrength * 0.35) + sunsetPalette.horizonGlow[0] * max(sunLum, 0.35) * sunsetStrength * 0.48,
++            baseSunL[1] * (1.0 - sunsetStrength * 0.35) + sunsetPalette.horizonGlow[1] * max(sunLum, 0.35) * sunsetStrength * 0.42,
++            baseSunL[2] * (1.0 - sunsetStrength * 0.35) + sunsetPalette.horizonGlow[2] * max(sunLum, 0.35) * sunsetStrength * 0.42,
++        )
++        val sunD = doubleArrayOf(
++            tr[0] * 55.0 * ex * (1.0 + 0.18 * sunsetStrength * sunsetPalette.horizonGlow[0]),
++            tr[1] * 55.0 * ex * (1.0 - 0.10 * sunsetStrength + 0.12 * sunsetStrength * sunsetPalette.horizonGlow[1]),
++            tr[2] * 55.0 * ex * (1.0 + 0.10 * sunsetStrength * sunsetPalette.horizonGlow[2]),
++        )
++
++        val starTwilight = clamp((-elDeg - 1.2) / 7.8, 0.0, 1.0)
++        val night = clamp((-elDeg - 2.0) / 9.5, 0.0, 1.0)
++        val cloudClearFactor = clamp(1.0 - s.cloud * 0.72, 0.18, 1.0) * (1.0 - clamp(s.rain * 1.1, 0.0, 0.92))
+ 
+-        val sunL = DoubleArray(3) { k -> tr[k] * 3.2 * ex * (1.0 - 0.88 * over) }
+-        val sunD = DoubleArray(3) { k -> tr[k] * 60.0 * ex }
+-        val night = clamp((-elDeg - 3.0) / 12.0, 0.0, 1.0)
+         val bow = clamp((s.rain - 0.03) * 12.0, 0.0, 1.0) *
+             (1.0 - clamp((s.rain - 0.45) * 5.0, 0.0, 1.0)) *
+             clamp((elDeg - 2.0) / 4.0, 0.0, 1.0) *
+             (1.0 - clamp((elDeg - 30.0) / 12.0, 0.0, 1.0)) *
+             (1.0 - clamp((s.cloud - 0.6) * 3.0, 0.0, 1.0))
+-
+         val lh = (((268.0 - camE + 540.0) % 360.0 + 360.0) % 360.0 - 180.0) * D
+         val lhFixedB = (((138.0 - camE - 90.0 + 540.0) % 360.0 + 360.0) % 360.0 - 180.0) * D
+         val ship = s.shipRel ?: ((((nowMs / 1000.0 * 0.25) % 360.0 - camE + 540.0) % 360.0 + 360.0) % 360.0 - 180.0) * D
+ 
++        val moonElevVis = clamp((moon[1] + 0.06) / 0.18, 0.0, 1.0)
++        val moonTwilight = clamp((-elDeg + 0.6) / 4.2, 0.0, 1.0)
++        val moonLum = (0.04 + 1.38 * max(night, moonTwilight * 0.58)) * moonTwilight * moonElevVis * (1.0 - 0.55 * s.rain)
++
+         return FrameParams(
+             bow = bow,
+             lh = lh,
+             lhMode = s.lhMode,
+             lhFixedB = lhFixedB,
+             ship = ship,
+-            night2 = clamp((-elDeg - 1.0) / 6.0, 0.0, 1.0),
++            night2 = clamp((-elDeg + 0.5) / 5.5, 0.0, 1.0),
+             obj = floatArrayOf(
+                 if (s.lhOn) 1f else 0f,
+                 if (s.shipOn) 1f else 0f,
+@@ -369,11 +446,11 @@ object AtmosphereMath {
+             sunD = sunD,
+             moon = moon,
+             moonPh = ph,
+-            moonL = ex * 0.012 * (0.2 + 0.8 * night),
++            moonL = moonLum,
+             exp = ex,
+             pole = pole,
+-            starRot = (s.t * 15.0 + s.doy * 0.9856) * D,
+-            star = night * (1.0 - clamp(s.cloud * 1.3, 0.0, 1.0)),
++            starRot = starRot,
++            star = starTwilight * cloudClearFactor,
+             elDeg = elDeg,
+             over = over,
+             wdir = (90.0 - (s.windDir - camE)) * D,
+@@ -385,6 +462,8 @@ object AtmosphereMath {
+             rain = s.rain,
+             fog = s.fog,
+             flash = s.flash,
++            sunsetStrength = sunsetStrength,
++            sunsetPalette = sunsetPalette,
+         )
+     }
+ 
+@@ -404,18 +483,27 @@ object AtmosphereMath {
+         camEff: Double,
+         windDir: Double,
+         nowMs: Long,
++        scenicMoon: Boolean = false,
++        autoMode: Boolean = false,
+     ): CameraViewParams {
+         val camAz = (camEff - 180.0) * D
+         val sp = solar(t, lat, doy)
+         val sun = camVec(sp.el, sp.az, camAz)
+-        val ph = moonPhase(nowMs)
+-        val ha = (t - 12.0) * 15.0 * D - ph * 2.0 * PI
+         val la = lat * D
+-        val dm = 5.0 * D
+-        val sE = sin(la) * sin(dm) + cos(la) * cos(dm) * cos(ha)
+-        val mEl = asin(clamp(sE, -1.0, 1.0))
+-        val mAz = atan2(sin(ha), cos(ha) * sin(la) - tan(dm) * cos(la))
+-        val moon = camVec(mEl, mAz, camAz)
++        val moon: DoubleArray = if (scenicMoon && !autoMode) {
++            val moonWorldAzDeg = 273.5 + sin((t - 23.0) * 0.25) * 2.0
++            val moonAz = (moonWorldAzDeg - 180.0) * D
++            val moonEl = (11.2 + 1.8 * cos((t - 22.0) * 0.35)) * D
++            camVec(moonEl, moonAz, camAz)
++        } else {
++            val ph = moonPhase(nowMs)
++            val ha = (t - 12.0) * 15.0 * D - ph * 2.0 * PI
++            val dm = 5.0 * D
++            val sE = sin(la) * sin(dm) + cos(la) * cos(dm) * cos(ha)
++            val mEl = asin(clamp(sE, -1.0, 1.0))
++            val mAz = atan2(sin(ha), cos(ha) * sin(la) - tan(dm) * cos(la))
++            camVec(mEl, mAz, camAz)
++        }
+         val pole = camVec(la, PI, camAz)
+         val lh = (((268.0 - camEff + 540.0) % 360.0 + 360.0) % 360.0 - 180.0) * D
+         val lhFixedB = (((138.0 - camEff - 90.0 + 540.0) % 360.0 + 360.0) % 360.0 - 180.0) * D
+@@ -438,7 +526,7 @@ object AtmosphereMath {
+         val o = (2 * 64 + 32) * 4
+         val hz = DoubleArray(3) { k ->
+             val x = (lut[o + k].toInt() and 0xFF) / 255.0
+-            LightModel.disp(x * x * 4.0)
++            clamp(x * x * 4.0, 0.0, 1.0).pow(1.0 / 2.2)
+         }
+         return LightModel(
+             dayF = d * d * (3.0 - 2.0 * d),
+@@ -447,6 +535,8 @@ object AtmosphereMath {
+             amb = amb,
+             sunL = p.sunL,
+             hazeColor = hz,
++            sunsetWarm = p.sunsetPalette.cloudWarm,
++            sunsetStrength = p.sunsetStrength,
+         )
+     }
+ 
+@@ -460,7 +550,6 @@ object AtmosphereMath {
+             t = (t + (t xor (t ushr 7)) * (61 or t)) xor t
+             return ((t xor (t ushr 14)).toLong() and 0xFFFFFFFFL).toFloat() / 4294967296f
+         }
+-
+         for (q in 0 until 5) {
+             val g = 4 shl q
+             val gr = FloatArray(g * g) { rs() }
+@@ -493,7 +582,6 @@ object AtmosphereMath {
+         }
+         val span = mx - mn
+         for (i in h.indices) h[i] = (h[i] - mn) / span
+-
+         val gx = FloatArray(n * n)
+         val gy = FloatArray(n * n)
+         var m = 1e-6f
+diff --git a/app/src/main/java/com/example/simulation/OverlayCanvasRenderer.kt b/app/src/main/java/com/example/simulation/OverlayCanvasRenderer.kt
+index 62cadca..87762d1 100644
+--- a/app/src/main/java/com/example/simulation/OverlayCanvasRenderer.kt
++++ b/app/src/main/java/com/example/simulation/OverlayCanvasRenderer.kt
+@@ -7,13 +7,15 @@ import android.graphics.LinearGradient
+ import android.graphics.Paint
+ import android.graphics.Path
+ import android.graphics.PorterDuff
+-import android.graphics.PorterDuffXfermode
+ import android.graphics.RadialGradient
+ import android.graphics.Shader
++import kotlin.math.PI
+ import kotlin.math.abs
+ import kotlin.math.cos
++import kotlin.math.hypot
+ import kotlin.math.max
+-import kotlin.math.roundToInt
++import kotlin.math.min
++import kotlin.math.pow
+ import kotlin.math.sin
+ import kotlin.math.tan
+ 
+@@ -30,10 +32,7 @@ class OverlayCanvasRenderer {
+     private val roundStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+         style = Paint.Style.STROKE
+         strokeCap = Paint.Cap.ROUND
+-    }
+-    private val addPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+-        style = Paint.Style.FILL
+-        xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
++        strokeJoin = Paint.Join.ROUND
+     }
+     private val path = Path()
+ 
+@@ -56,10 +55,10 @@ class OverlayCanvasRenderer {
+     }
+ 
+     private fun argb(c: DoubleArray, alpha: Double = 1.0): Int {
+-        val a = (alpha * 255.0).toInt().coerceIn(0, 255)
+-        val r = (c[0] * 255.0).toInt().coerceIn(0, 255)
+-        val g = (c[1] * 255.0).toInt().coerceIn(0, 255)
+-        val b = (c[2] * 255.0).toInt().coerceIn(0, 255)
++        val a = (AtmosphereMath.clamp(alpha, 0.0, 1.0) * 255.0).toInt().coerceIn(0, 255)
++        val r = (AtmosphereMath.clamp(c[0], 0.0, 1.0) * 255.0).toInt().coerceIn(0, 255)
++        val g = (AtmosphereMath.clamp(c[1], 0.0, 1.0) * 255.0).toInt().coerceIn(0, 255)
++        val b = (AtmosphereMath.clamp(c[2], 0.0, 1.0) * 255.0).toInt().coerceIn(0, 255)
+         return Color.argb(a, r, g, b)
+     }
+ 
+@@ -85,6 +84,7 @@ class OverlayCanvasRenderer {
+         windDir: Double,
+         wind: Double,
+         camEff: Double,
++        timeSec: Double,
+         birds: List<GullState>,
+         birdsOn: Boolean,
+     ): Bitmap {
+@@ -99,28 +99,24 @@ class OverlayCanvasRenderer {
+         val tanPit = tan(view.pit) * 1.15
+ 
+         fun proj(x: Double, y: Double, z: Double): DoubleArray {
+-            val u = 1.15 * x / z - view.tx * 0.12
+-            val v = 1.15 * y / z + 0.10 - view.ty * 0.12 - tanPit
++            val safeZ = max(z, 2.0)
++            val u = 1.15 * x / safeZ - view.tx * 0.12
++            val v = 1.15 * y / safeZ + 0.10 - view.ty * 0.12 - tanPit
+             return doubleArrayOf(
+                 wF * 0.5 + (u * cRl + v * sRl) * hF,
+                 hF * 0.5 - (-u * sRl + v * cRl) * hF,
+-                1.15 / z * hF,
++                1.15 / safeZ * hF,
+             )
+         }
+ 
+         if (ship != null && shipOn && ship.z > 14.0) {
+-            val env = ship.env(windDir, wind, camEff)
+-            val yw = proj(ship.x, -4.5, ship.z)[1]
+-            drawShip(g, ::proj, ship, light, env, yw)
+-            drawShip(g, ::proj, ship, light, env, null)
++            drawShip(g, ::proj, ship, light, windDir, wind, camEff, timeSec)
+         }
+ 
+         if (birdsOn) {
+-            val sorted = birds.sortedByDescending { it.z }
++            val sorted = birds.filter { it.z > 9.0 }.sortedByDescending { it.z }
+             for (b in sorted) {
+-                if (b.z > 6.0) {
+-                    drawGull(g, ::proj, b, light)
+-                }
++                drawGull(g, ::proj, b, light)
+             }
+         }
+         return bmp
+@@ -138,17 +134,16 @@ class OverlayCanvasRenderer {
+         b: GullState,
+         l: LightModel,
+     ) {
+-        val dayA = l.dayF
+-        if (dayA < 0.02) return
++        if (l.dayF < 0.02) return
+ 
+         val bBasis = basis(b.psi, b.th, b.ph)
+         val sc = b.sc
+         val pOrigin = doubleArrayOf(b.x, b.y, b.z)
+         val amp = b.a
+         val s = sin(b.fl)
+-        val hz = minOf(0.5, b.z / 380.0)
++        val hz = min(0.5, b.z / 380.0)
+         val sun = l.sun
+-        val alphaByte = (dayA * (1.0 - hz * 0.3) * 255.0).toInt().coerceIn(0, 255)
++        val alphaMul = AtmosphereMath.clamp(l.dayF * (1.0 - hz * 0.3), 0.0, 1.0)
+ 
+         fun pt(f: Double, u: Double, r: Double): DoubleArray =
+             V3.add(
+@@ -189,18 +184,18 @@ class OverlayCanvasRenderer {
+ 
+         fun drawWing(w: WingGeom) {
+             val sp = w.pts.map { proj(it[0], it[1], it[2]) }
+-            val top = V3.dot(w.n, V3.sub(doubleArrayOf(0.0, 0.0, 0.0), w.pts[2])) > 0.0
+-            val lam = max(0.0, V3.dot(if (top) w.n else V3.mul(w.n, -1.0), sun))
+-            val base = if (top) {
++            val vis = V3.dot(w.n, V3.sub(doubleArrayOf(0.0, 0.0, 0.0), w.pts[2])) > 0.0
++            val lam = max(0.0, V3.dot(if (vis) w.n else V3.mul(w.n, -1.0), sun))
++            val base = if (vis) {
+                 l.shade(doubleArrayOf(0.52, 0.57, 0.63), 0.35 + 0.65 * lam)
+             } else {
+-                l.shade(doubleArrayOf(0.95, 0.96, 0.97), 0.45 + 0.4 * max(0.0, lam))
++                l.shade(doubleArrayOf(0.95, 0.96, 0.97), 0.45 + 0.4 * lam)
+             }
+             val dark = l.shade(doubleArrayOf(0.05, 0.05, 0.06), 0.5)
+             val a = sp[0]
+             val t = sp[3]
+-            val baseColor = argb(l.haze(base, hz), alphaByte / 255.0)
+-            val darkColor = argb(l.haze(dark, hz * 0.5), alphaByte / 255.0)
++            val baseColor = argb(l.haze(base, hz), alphaMul)
++            val darkColor = argb(l.haze(dark, hz), alphaMul)
+             val dx = t[0] - a[0]
+             val dy = t[1] - a[1]
+             if (dx * dx + dy * dy > 1e-4) {
+@@ -210,7 +205,7 @@ class OverlayCanvasRenderer {
+                     t[0].toFloat(),
+                     t[1].toFloat(),
+                     intArrayOf(baseColor, baseColor, darkColor, darkColor),
+-                    floatArrayOf(0f, 0.62f, 0.8f, 1f),
++                    floatArrayOf(0f, 0.62f, 0.74f, 1f),
+                     Shader.TileMode.CLAMP,
+                 )
+             } else {
+@@ -219,320 +214,597 @@ class OverlayCanvasRenderer {
+             }
+             path.reset()
+             path.moveTo(sp[0][0].toFloat(), sp[0][1].toFloat())
+-            for (i in 1 until sp.size) {
+-                path.lineTo(sp[i][0].toFloat(), sp[i][1].toFloat())
+-            }
++            path.quadTo(sp[1][0].toFloat(), sp[1][1].toFloat(), sp[2][0].toFloat(), sp[2][1].toFloat())
++            path.lineTo(sp[3][0].toFloat(), sp[3][1].toFloat())
++            path.lineTo(sp[4][0].toFloat(), sp[4][1].toFloat())
++            path.quadTo(sp[5][0].toFloat(), sp[5][1].toFloat(), sp[6][0].toFloat(), sp[6][1].toFloat())
+             path.close()
+             g.drawPath(path, fillPaint)
+             fillPaint.shader = null
+-
+-            strokePaint.color = Color.argb((71 * (alphaByte / 255f)).toInt().coerceIn(0, 255), 50, 58, 70)
+-            strokePaint.strokeWidth = max(0.5, sp[0][2] * 0.012).toFloat()
+-            g.drawPath(path, strokePaint)
+         }
+ 
+-        val first = if (wr.depth > wl.depth) wr else wl
+-        val second = if (first === wr) wl else wr
+-        drawWing(first)
+-
+-        val tailPts = listOf(
+-            pt(-0.26, bob, -0.025),
+-            pt(-0.43, bob - 0.01, -0.085),
+-            pt(-0.45, bob - 0.01, 0.085),
+-            pt(-0.26, bob, 0.025),
+-        ).map { proj(it[0], it[1], it[2]) }
+-        path.reset()
+-        tailPts.forEachIndexed { idx, p ->
+-            if (idx == 0) path.moveTo(p[0].toFloat(), p[1].toFloat())
+-            else path.lineTo(p[0].toFloat(), p[1].toFloat())
+-        }
+-        path.close()
+-        fillPaint.shader = null
+-        fillPaint.color = argb(l.haze(l.shade(doubleArrayOf(0.96, 0.96, 0.97), 0.6), hz), alphaByte / 255.0)
+-        g.drawPath(path, fillPaint)
+-
+-        val k = proj(pOrigin[0], pOrigin[1], pOrigin[2])[2]
+-        val bt = proj(pt(-0.26, bob, 0.0)[0], pt(-0.26, bob, 0.0)[1], pt(-0.26, bob, 0.0)[2])
+-        val pBc = pt(0.17, bob + 0.01, 0.0)
+-        val bc = proj(pBc[0], pBc[1], pBc[2])
+-        val pHd = pt(0.25, bob + 0.03, 0.0)
+-        val hd = proj(pHd[0], pHd[1], pHd[2])
+-        val pBl = pt(0.33, bob + 0.025, 0.0)
+-        val bl = proj(pBl[0], pBl[1], pBl[2])
+-
+-        val white = argb(l.haze(l.shade(doubleArrayOf(0.97, 0.97, 0.98), 0.65 + 0.3 * max(0.0, sun[1])), hz), alphaByte / 255.0)
+-        roundStrokePaint.color = white
+-        roundStrokePaint.strokeWidth = max(1.0, 0.16 * k * sc).toFloat()
+-        g.drawLine(bt[0].toFloat(), bt[1].toFloat(), bc[0].toFloat(), bc[1].toFloat(), roundStrokePaint)
++        fun drawBody() {
++            val nose = proj(pt(0.24, 0.045 + bob, 0.0)[0], pt(0.24, 0.045 + bob, 0.0)[1], pt(0.24, 0.045 + bob, 0.0)[2])
++            val hd = proj(pt(0.15, 0.052 + bob, 0.0)[0], pt(0.15, 0.052 + bob, 0.0)[1], pt(0.15, 0.052 + bob, 0.0)[2])
++            val ch = proj(pt(0.05, -0.05 + bob, 0.0)[0], pt(0.05, -0.05 + bob, 0.0)[1], pt(0.05, -0.05 + bob, 0.0)[2])
++            val bk = proj(pt(0.02, 0.048 + bob, 0.0)[0], pt(0.02, 0.048 + bob, 0.0)[1], pt(0.02, 0.048 + bob, 0.0)[2])
++            val tl = proj(pt(-0.29, 0.015 + bob, 0.0)[0], pt(-0.29, 0.015 + bob, 0.0)[1], pt(-0.29, 0.015 + bob, 0.0)[2])
++            val wB = proj(pt(-0.27, 0.02 + bob, 0.055)[0], pt(-0.27, 0.02 + bob, 0.055)[1], pt(-0.27, 0.02 + bob, 0.055)[2])
++            val wB2 = proj(pt(-0.27, 0.02 + bob, -0.055)[0], pt(-0.27, 0.02 + bob, -0.055)[1], pt(-0.27, 0.02 + bob, -0.055)[2])
++            val scP = nose[2]
++
++            val lam = AtmosphereMath.clamp(0.4 + 0.6 * max(0.0, V3.dot(bBasis.u, sun)), 0.0, 1.0)
++            val bodyCol = l.haze(l.shade(doubleArrayOf(0.95, 0.96, 0.98), lam), hz)
++            val backCol = l.haze(l.shade(doubleArrayOf(0.56, 0.61, 0.67), lam), hz)
++            val bodyArgb = argb(bodyCol, alphaMul)
++            val backArgb = argb(backCol, alphaMul)
++            val dx = ch[0] - bk[0]
++            val dy = ch[1] - bk[1]
++            if (dx * dx + dy * dy > 1e-4) {
++                fillPaint.shader = LinearGradient(
++                    bk[0].toFloat(),
++                    bk[1].toFloat(),
++                    ch[0].toFloat(),
++                    ch[1].toFloat(),
++                    intArrayOf(backArgb, bodyArgb, bodyArgb),
++                    floatArrayOf(0f, 0.45f, 1f),
++                    Shader.TileMode.CLAMP,
++                )
++            } else {
++                fillPaint.shader = null
++                fillPaint.color = bodyArgb
++            }
++            path.reset()
++            path.moveTo(tl[0].toFloat(), tl[1].toFloat())
++            path.quadTo(bk[0].toFloat(), bk[1].toFloat(), hd[0].toFloat(), hd[1].toFloat())
++            path.quadTo(ch[0].toFloat(), ch[1].toFloat(), tl[0].toFloat(), tl[1].toFloat())
++            path.close()
++            g.drawPath(path, fillPaint)
++            fillPaint.shader = null
+ 
+-        roundStrokePaint.strokeWidth = max(1.0, 0.085 * k * sc).toFloat()
+-        g.drawLine(bc[0].toFloat(), bc[1].toFloat(), hd[0].toFloat(), hd[1].toFloat(), roundStrokePaint)
++            fillPaint.color = bodyArgb
++            path.reset()
++            path.moveTo(tl[0].toFloat(), tl[1].toFloat())
++            path.lineTo(wB[0].toFloat(), wB[1].toFloat())
++            path.lineTo(wB2[0].toFloat(), wB2[1].toFloat())
++            path.close()
++            g.drawPath(path, fillPaint)
+ 
+-        roundStrokePaint.color = argb(l.haze(l.shade(doubleArrayOf(0.95, 0.65, 0.15), 0.8), hz), alphaByte / 255.0)
+-        roundStrokePaint.strokeWidth = max(0.8, 0.028 * k * sc).toFloat()
+-        g.drawLine(hd[0].toFloat(), hd[1].toFloat(), bl[0].toFloat(), bl[1].toFloat(), roundStrokePaint)
++            roundStrokePaint.color = argb(l.haze(l.shade(doubleArrayOf(0.95, 0.76, 0.14), 0.7), hz), alphaMul)
++            roundStrokePaint.strokeWidth = max(0.8, 0.018 * scP).toFloat()
++            g.drawLine(hd[0].toFloat(), hd[1].toFloat(), nose[0].toFloat(), nose[1].toFloat(), roundStrokePaint)
++        }
+ 
+-        drawWing(second)
++        if (wr.depth > wl.depth) {
++            drawWing(wr)
++            drawBody()
++            drawWing(wl)
++        } else {
++            drawWing(wl)
++            drawBody()
++            drawWing(wr)
++        }
+     }
+ 
++    /**
++     * Clean, realistic white & light-toned classic sailboat with interior deck cabin,
++     * subtle crew figures (Galadriel slowly waving farewell, Gandalf, Elrond, Frodo),
++     * and a smoothly animated billowing square Elven sail with the Star of Earendil.
++     */
+     private fun drawShip(
+         g: Canvas,
+         proj: (Double, Double, Double) -> DoubleArray,
+         s: ShipState,
+         l: LightModel,
+-        env: ShipEnv,
+-        mirrorY: Double?,
++        windDir: Double,
++        wind: Double,
++        camEff: Double,
++        timeSec: Double,
+     ) {
+-        val camH = 4.5
+-        val pit = 0.018 * sin(s.t * 0.7)
+-        val bBasis = basis(s.psi, pit, env.heel)
+-        val o = doubleArrayOf(s.x, -camH + 0.12 * sin(s.t * 0.9) * env.wave, s.z)
+-        val hazeK = minOf(0.55, s.z / 1500.0)
+-        val alphaMul = if (mirrorY != null) 0.3 else 1.0
+-
++        val bBasis = basis(s.psi, s.pitch, s.heel)
++        val pOrigin = doubleArrayOf(s.x, -4.45 + s.bob, s.z)
+         fun pt(f: Double, u: Double, r: Double): DoubleArray =
+-            V3.add(o, V3.add(V3.add(V3.mul(bBasis.f, f), V3.mul(bBasis.u, u)), V3.mul(bBasis.r, r)))
+-
+-        fun pProj(w: DoubleArray): DoubleArray {
+-            val q = proj(w[0], w[1], w[2])
+-            return if (mirrorY != null) {
+-                doubleArrayOf(
+-                    q[0] + sin(q[1] * 0.45 + s.t * 2.2) * env.wave * q[2] * 0.05,
+-                    2.0 * mirrorY - q[1],
+-                    q[2],
++            V3.add(pOrigin, V3.add(V3.add(V3.mul(bBasis.f, f), V3.mul(bBasis.u, u)), V3.mul(bBasis.r, r)))
++
++        fun sh(w: DoubleArray): DoubleArray = proj(w[0], w[1], w[2])
++        val hz = AtmosphereMath.clamp((s.z - 65.0) / 850.0, 0.0, 0.78)
++        val wA = (90.0 - (windDir - camEff)) * PI / 180.0
++        val wd = doubleArrayOf(cos(wA), 0.0, sin(wA))
++        val bell = if (V3.dot(wd, bBasis.r) >= 0.0) 1.0 else -1.0
++        val nearSide = if (V3.dot(bBasis.r, V3.sub(doubleArrayOf(0.0, 0.0, 0.0), pOrigin)) > 0.0) 1.0 else -1.0
++        val scP = sh(pt(0.0, 0.0, 0.0))[2]
++
++        // 1. Smooth natural wake ribbon & bow spray
++        if (s.wake.size > 2) {
++            val fc = l.haze(l.shade(doubleArrayOf(0.90, 0.94, 0.98), 0.65), hz)
++            for (i in 1 until s.wake.size) {
++                val a = s.wake[i - 1]
++                val b = s.wake[i]
++                val life = max(0.0, 1.0 - b.age / 9.5)
++                val al = life * life * 0.22
++                if (al < 0.008) continue
++                val p1 = proj(a.x, -4.48, a.z)
++                val p2 = proj(b.x, -4.48, b.z)
++                roundStrokePaint.color = argb(fc, al)
++                roundStrokePaint.strokeWidth = max(0.8, (0.5 + b.age * 0.26) * p2[2]).toFloat()
++                g.drawLine(p1[0].toFloat(), p1[1].toFloat(), p2[0].toFloat(), p2[1].toFloat(), roundStrokePaint)
++            }
++            val bowTip = sh(pt(9.6, -0.04, 0.0))
++            val bowWakeL = sh(pt(3.0, -0.08, -2.6))
++            val bowWakeR = sh(pt(3.0, -0.08, 2.6))
++            roundStrokePaint.color = argb(fc, 0.26)
++            roundStrokePaint.strokeWidth = max(1.0, 0.22 * scP).toFloat()
++            path.reset()
++            path.moveTo(bowWakeL[0].toFloat(), bowWakeL[1].toFloat())
++            path.lineTo(bowTip[0].toFloat(), bowTip[1].toFloat())
++            path.lineTo(bowWakeR[0].toFloat(), bowWakeR[1].toFloat())
++            g.drawPath(path, roundStrokePaint)
++        }
++
++        // 2. Soft wave-broken water reflection
++        run {
++            val reflCol = l.haze(l.shade(doubleArrayOf(0.92, 0.90, 0.87), 0.5), hz)
++            for (i in 0 until 5) {
++                val uDepth = -0.55 - i * 1.25
++                val sway = sin(timeSec * 2.4 + i * 1.3) * 0.55
++                val leftR = sh(pt(-5.2 + sway, uDepth, 0.0))
++                val rightR = sh(pt(5.8 + sway, uDepth, 0.0))
++                roundStrokePaint.color = argb(reflCol, (1.0 - i / 5.0) * 0.11)
++                roundStrokePaint.strokeWidth = max(1.0, 0.34 * scP).toFloat()
++                g.drawLine(leftR[0].toFloat(), leftR[1].toFloat(), rightR[0].toFloat(), rightR[1].toFloat(), roundStrokePaint)
++            }
++        }
++
++        // Soft white & light-toned palette
++        val sideLight = AtmosphereMath.clamp(0.40 + 0.60 * max(0.0, V3.dot(V3.mul(bBasis.r, nearSide), l.sun)), 0.20, 1.0)
++        val whiteTop = l.haze(l.shade(doubleArrayOf(0.95, 0.95, 0.93), sideLight), hz)
++        val whiteMid = l.haze(l.shade(doubleArrayOf(0.85, 0.86, 0.86), sideLight * 0.82), hz)
++        val whiteShade = l.haze(l.shade(doubleArrayOf(0.64, 0.67, 0.72), 0.55), hz)
++        val deckOak = l.haze(l.shade(doubleArrayOf(0.80, 0.73, 0.62), 0.72), hz)
++        val teakTrim = l.haze(l.shade(doubleArrayOf(0.64, 0.51, 0.37), sideLight), hz)
++
++        // 3. Clean Classic White Clipper Hull & Pale-Oak Deck
++        val bow = sh(pt(9.6, 1.55, 0.0))
++        val bowW = sh(pt(7.6, -0.30, 0.0))
++        val sprit = sh(pt(13.2, 2.30, 0.0))
++        val stern = sh(pt(-8.4, 1.50, 0.0))
++        val sternW = sh(pt(-7.5, -0.30, 0.0))
++        val sideM = sh(pt(0.4, 1.12, nearSide * 2.25))
++        val sideW = sh(pt(0.4, -0.35, nearSide * 1.85))
++        val farM = sh(pt(0.4, 1.12, -nearSide * 2.25))
++
++        // Smooth curved white hull
++        run {
++            val dx = sideW[0] - sideM[0]
++            val dy = sideW[1] - sideM[1]
++            if (dx * dx + dy * dy > 1e-4) {
++                fillPaint.shader = LinearGradient(
++                    sideM[0].toFloat(),
++                    sideM[1].toFloat(),
++                    sideW[0].toFloat(),
++                    sideW[1].toFloat(),
++                    intArrayOf(argb(whiteTop), argb(whiteMid), argb(whiteShade)),
++                    floatArrayOf(0f, 0.6f, 1f),
++                    Shader.TileMode.CLAMP,
+                 )
+             } else {
+-                q
++                fillPaint.shader = null
++                fillPaint.color = argb(whiteMid)
+             }
++            path.reset()
++            path.moveTo(stern[0].toFloat(), stern[1].toFloat())
++            path.quadTo(sideM[0].toFloat(), sideM[1].toFloat(), bow[0].toFloat(), bow[1].toFloat())
++            path.lineTo(bowW[0].toFloat(), bowW[1].toFloat())
++            path.quadTo(sideW[0].toFloat(), sideW[1].toFloat(), sternW[0].toFloat(), sternW[1].toFloat())
++            path.close()
++            g.drawPath(path, fillPaint)
++            fillPaint.shader = null
+         }
+ 
+-        val k = pProj(o)[2]
+-        val sun = l.sun
+-        val toCam = V3.sub(doubleArrayOf(0.0, 0.0, 0.0), o)
++        // Subtle boot-top stripe & teak sheer rail
++        val railA = sh(pt(-8.2, 1.44, nearSide * 0.1))
++        val railM = sh(pt(0.4, 1.07, nearSide * 2.22))
++        val railB = sh(pt(9.3, 1.48, nearSide * 0.1))
++        roundStrokePaint.color = argb(teakTrim, 0.85)
++        roundStrokePaint.strokeWidth = max(0.8, 0.12 * scP).toFloat()
++        path.reset()
++        path.moveTo(railA[0].toFloat(), railA[1].toFloat())
++        path.quadTo(railM[0].toFloat(), railM[1].toFloat(), railB[0].toFloat(), railB[1].toFloat())
++        g.drawPath(path, roundStrokePaint)
++
++        // Open light-oak deck
++        fillPaint.color = argb(deckOak)
++        path.reset()
++        path.moveTo(stern[0].toFloat(), stern[1].toFloat())
++        path.quadTo(sideM[0].toFloat(), sideM[1].toFloat(), bow[0].toFloat(), bow[1].toFloat())
++        path.quadTo(farM[0].toFloat(), farM[1].toFloat(), stern[0].toFloat(), stern[1].toFloat())
++        path.close()
++        g.drawPath(path, fillPaint)
+ 
+-        fun poly(pts: List<DoubleArray>, fillColor: Int?, lineColor: Int?, lw: Double? = null) {
++        // 4. Clean Low-Profile White Deck Cabin
++        run {
++            val cF1 = -5.6
++            val cF2 = -1.4
++            val cSide = nearSide * 1.25
++            val w00 = sh(pt(cF1, 1.28, cSide))
++            val w10 = sh(pt(cF2, 1.22, cSide))
++            val w11 = sh(pt(cF2, 2.35, cSide * 0.88))
++            val w01 = sh(pt(cF1, 2.45, cSide * 0.88))
++            val roofPeakA = sh(pt(cF1 + 0.2, 2.72, 0.0))
++            val roofPeakB = sh(pt(cF2 - 0.2, 2.62, 0.0))
++            val roofFarA = sh(pt(cF1, 2.42, -cSide * 0.85))
++            val roofFarB = sh(pt(cF2, 2.32, -cSide * 0.85))
++
++            fillPaint.color = argb(whiteMid)
+             path.reset()
+-            pts.forEachIndexed { i, p ->
+-                val q = pProj(p)
+-                if (i == 0) path.moveTo(q[0].toFloat(), q[1].toFloat())
+-                else path.lineTo(q[0].toFloat(), q[1].toFloat())
++            path.moveTo(w00[0].toFloat(), w00[1].toFloat())
++            path.lineTo(w10[0].toFloat(), w10[1].toFloat())
++            path.lineTo(w11[0].toFloat(), w11[1].toFloat())
++            path.lineTo(w01[0].toFloat(), w01[1].toFloat())
++            path.close()
++            g.drawPath(path, fillPaint)
++
++            fillPaint.color = argb(whiteTop)
++            path.reset()
++            path.moveTo(w01[0].toFloat(), w01[1].toFloat())
++            path.quadTo(roofPeakA[0].toFloat(), roofPeakA[1].toFloat(), roofFarA[0].toFloat(), roofFarA[1].toFloat())
++            path.lineTo(roofFarB[0].toFloat(), roofFarB[1].toFloat())
++            path.quadTo(roofPeakB[0].toFloat(), roofPeakB[1].toFloat(), w11[0].toFloat(), w11[1].toFloat())
++            path.close()
++            g.drawPath(path, fillPaint)
++
++            val portGlow = if (l.night > 0.08) AtmosphereMath.clamp(0.45 + 0.5 * l.night, 0.45, 0.95) else 0.45
++            val portCol = if (l.night > 0.08) doubleArrayOf(1.0, 0.84, 0.48) else doubleArrayOf(0.22, 0.30, 0.40)
++            for (i in 0 until 3) {
++                val pPos = sh(pt(cF1 + 0.85 + i * 1.25, 1.85, cSide * 0.93))
++                val pRad = max(0.9, 0.22 * scP).toFloat()
++                fillPaint.color = argb(portCol, portGlow)
++                g.drawCircle(pPos[0].toFloat(), pPos[1].toFloat(), pRad, fillPaint)
++                strokePaint.color = argb(teakTrim, 0.7)
++                strokePaint.strokeWidth = max(0.4, 0.05 * scP).toFloat()
++                g.drawCircle(pPos[0].toFloat(), pPos[1].toFloat(), pRad, strokePaint)
+             }
++
++            val fL = sh(pt(cF2, 1.22, cSide))
++            val fR = sh(pt(cF2, 1.22, -cSide * 0.88))
++            val fTR = sh(pt(cF2, 2.32, -cSide * 0.85))
++            val fTL = sh(pt(cF2, 2.35, cSide * 0.88))
++            fillPaint.color = argb(whiteShade)
++            path.reset()
++            path.moveTo(fL[0].toFloat(), fL[1].toFloat())
++            path.lineTo(fR[0].toFloat(), fR[1].toFloat())
++            path.lineTo(fTR[0].toFloat(), fTR[1].toFloat())
++            path.quadTo(roofPeakB[0].toFloat(), roofPeakB[1].toFloat(), fTL[0].toFloat(), fTL[1].toFloat())
+             path.close()
+-            if (fillColor != null) {
+-                fillPaint.shader = null
+-                fillPaint.color = fillColor
+-                g.drawPath(path, fillPaint)
++            g.drawPath(path, fillPaint)
++        }
++
++        // 5. Subtle Crew & Fellowship Figures on Deck
++        val charVis = AtmosphereMath.clamp((225.0 - s.z) / 85.0, 0.0, 1.0)
++        if (charVis > 0.04) {
++            drawFellowshipFigures(g, ::pt, ::sh, bBasis, l, hz, scP, timeSec, nearSide, charVis)
++        }
++
++        // 6. Slender Bowsprit, Mast, Angled Yardarm & Rigging Stays
++        roundStrokePaint.color = argb(teakTrim)
++        roundStrokePaint.strokeWidth = max(1.0, 0.16 * scP).toFloat()
++        g.drawLine(bow[0].toFloat(), bow[1].toFloat(), sprit[0].toFloat(), sprit[1].toFloat(), roundStrokePaint)
++
++        val mastX = 0.0
++        val mastBase = sh(pt(mastX, 1.2, 0.0))
++        val mastTop = sh(pt(mastX, 18.8, 0.0))
++        val yardY = 15.2
++        val yardSpan = 5.6
++        val yardYaw = 0.56 * bell
++        val yardDir = V3.norm(V3.add(V3.mul(bBasis.r, cos(yardYaw)), V3.mul(bBasis.f, sin(yardYaw))))
++        val sailNormal = V3.norm(V3.sub(V3.mul(bBasis.f, cos(yardYaw)), V3.mul(bBasis.r, sin(yardYaw))))
++        val yardRoot = pt(mastX, yardY, 0.0)
++        val yardL = sh(V3.add(yardRoot, V3.add(V3.mul(yardDir, -yardSpan), V3.mul(bBasis.u, -0.25))))
++        val yardR = sh(V3.add(yardRoot, V3.add(V3.mul(yardDir, yardSpan), V3.mul(bBasis.u, 0.25))))
++
++        roundStrokePaint.color = argb(whiteMid, 0.52)
++        roundStrokePaint.strokeWidth = max(0.5, 0.055 * scP).toFloat()
++        g.drawLine(mastTop[0].toFloat(), mastTop[1].toFloat(), sprit[0].toFloat(), sprit[1].toFloat(), roundStrokePaint)
++        g.drawLine(mastTop[0].toFloat(), mastTop[1].toFloat(), stern[0].toFloat(), stern[1].toFloat(), roundStrokePaint)
++        g.drawLine(mastTop[0].toFloat(), mastTop[1].toFloat(), yardL[0].toFloat(), yardL[1].toFloat(), roundStrokePaint)
++        g.drawLine(mastTop[0].toFloat(), mastTop[1].toFloat(), yardR[0].toFloat(), yardR[1].toFloat(), roundStrokePaint)
++
++        roundStrokePaint.color = argb(teakTrim)
++        roundStrokePaint.strokeWidth = max(1.2, 0.22 * scP).toFloat()
++        g.drawLine(mastBase[0].toFloat(), mastBase[1].toFloat(), mastTop[0].toFloat(), mastTop[1].toFloat(), roundStrokePaint)
++        g.drawLine(yardL[0].toFloat(), yardL[1].toFloat(), yardR[0].toFloat(), yardR[1].toFloat(), roundStrokePaint)
++
++        // Fluttering pennant at masthead
++        run {
++            val penCol = l.haze(l.shade(doubleArrayOf(0.95, 0.96, 0.99), 0.82), hz)
++            val pPts = ArrayList<DoubleArray>(5)
++            for (i in 0..4) {
++                val t = i / 4.0
++                val wave = sin(timeSec * 4.5 - t * 4.5) * (0.18 + wind * 0.42) * t
++                pPts.add(sh(pt(mastX - t * 3.6, 18.75 + wave * 0.4 - t * 0.25, bell * (0.2 * t + wave))))
+             }
+-            if (lineColor != null) {
+-                strokePaint.color = lineColor
+-                strokePaint.strokeWidth = (lw ?: max(0.5, k * 0.03)).toFloat()
+-                g.drawPath(path, strokePaint)
++            roundStrokePaint.color = argb(penCol, 0.9)
++            roundStrokePaint.strokeWidth = max(0.9, 0.18 * scP).toFloat()
++            path.reset()
++            path.moveTo(pPts[0][0].toFloat(), pPts[0][1].toFloat())
++            for (i in 1 until pPts.size) {
++                path.lineTo(pPts[i][0].toFloat(), pPts[i][1].toFloat())
+             }
++            g.drawPath(path, roundStrokePaint)
+         }
+ 
+-        fun line(a: DoubleArray, b: DoubleArray, w: Double, color: Int) {
+-            val p = pProj(a)
+-            val q = pProj(b)
+-            strokePaint.color = color
+-            strokePaint.strokeWidth = max(0.6, w * k).toFloat()
+-            g.drawLine(p[0].toFloat(), p[1].toFloat(), q[0].toFloat(), q[1].toFloat(), strokePaint)
+-        }
++        // 7. Smooth Continuously Animated Billowing Sail + Star of Earendil
++        run {
++            val gust = 0.86 + 0.18 * sin(timeSec * 1.45) + 0.08 * sin(timeSec * 2.8)
++            val bellyMax = (2.45 + wind * 2.15) * gust
++
++            fun sail3D(u: Double, v: Double): DoubleArray {
++                val span = 1.0 + 0.06 * v
++                val archFoot = (1.0 - u * u) * 1.25 * v * v
++                val dropU = yardY + u * 0.25 * (1.0 - v) - v * 10.6 + archFoot
++                val ripple =
++                    sin(timeSec * 2.6 - u * 2.8 - v * 2.4) *
++                        (0.15 + wind * 0.35) * v *
++                        (0.35 + 0.65 * sin(PI * ((u + 1.0) * 0.5)))
++                val bellyProfile =
++                    sin(PI * AtmosphereMath.clamp(0.08 + 0.84 * ((u + 1.0) * 0.5), 0.0, 1.0)) *
++                        sin(PI * AtmosphereMath.clamp(0.06 + 0.86 * v, 0.0, 1.0)).pow(0.78)
++                val outDist = bellyMax * bellyProfile + ripple
++                val baseAlongYard = V3.add(pt(mastX, dropU, 0.0), V3.mul(yardDir, u * yardSpan * span))
++                return V3.add(baseAlongYard, V3.mul(sailNormal, outDist))
++            }
+ 
+-        fun col(a: DoubleArray, lam: Double): Int =
+-            argb(l.haze(l.shade(a, lam), hazeK), alphaMul)
++            val sailN = V3.norm(V3.add(sailNormal, V3.mul(bBasis.r, 0.2)))
++            val sailLam = abs(V3.dot(sailN, l.sun)) * 0.65 + 0.35
++            val sunThrough = max(0.0, V3.dot(V3.norm(pOrigin), l.sun)).pow(2.0) * (0.30 + 0.40 * l.sunsetStrength)
++            val sailLit = l.haze(l.shade(doubleArrayOf(0.97, 0.95, 0.90), sailLam + sunThrough), hz)
++            val sailBellyHighlight = l.haze(l.shade(doubleArrayOf(0.99, 0.97, 0.93), min(1.25, sailLam + 0.22 + sunThrough)), hz)
++            val sailShadow = l.haze(l.shade(doubleArrayOf(0.74, 0.74, 0.75), sailLam * 0.72), hz)
++
++            val steps = 10
++            val topPts = ArrayList<DoubleArray>(steps + 1)
++            val rightPts = ArrayList<DoubleArray>(steps)
++            val botPts = ArrayList<DoubleArray>(steps)
++            val leftPts = ArrayList<DoubleArray>(steps - 1)
++            for (i in 0..steps) topPts.add(sh(sail3D(-1.0 + 2.0 * i / steps, 0.0)))
++            for (i in 1..steps) rightPts.add(sh(sail3D(1.0, i.toDouble() / steps)))
++            for (i in (steps - 1) downTo 0) botPts.add(sh(sail3D(-1.0 + 2.0 * i / steps, 1.0)))
++            for (i in (steps - 1) downTo 1) leftPts.add(sh(sail3D(-1.0, i.toDouble() / steps)))
++
++            val crestP = sh(sail3D(0.0, 0.55))
++            val cornerTL = topPts[0]
++            val cornerBR = rightPts[rightPts.size - 1]
++            val sdx = cornerBR[0] - cornerTL[0]
++            val sdy = cornerBR[1] - cornerTL[1]
++            val midStop = (0.42 + 0.06 * sin(timeSec * 2.2)).toFloat().coerceIn(0.15f, 0.85f)
++            if (sdx * sdx + sdy * sdy > 1e-4) {
++                fillPaint.shader = LinearGradient(
++                    cornerTL[0].toFloat(),
++                    cornerTL[1].toFloat(),
++                    cornerBR[0].toFloat(),
++                    cornerBR[1].toFloat(),
++                    intArrayOf(argb(sailLit), argb(sailBellyHighlight), argb(sailShadow)),
++                    floatArrayOf(0f, midStop, 1f),
++                    Shader.TileMode.CLAMP,
++                )
++            } else {
++                fillPaint.shader = null
++                fillPaint.color = argb(sailLit)
++            }
++
++            path.reset()
++            path.moveTo(topPts[0][0].toFloat(), topPts[0][1].toFloat())
++            for (i in 1 until topPts.size) path.lineTo(topPts[i][0].toFloat(), topPts[i][1].toFloat())
++            for (p in rightPts) path.lineTo(p[0].toFloat(), p[1].toFloat())
++            for (p in botPts) path.lineTo(p[0].toFloat(), p[1].toFloat())
++            for (p in leftPts) path.lineTo(p[0].toFloat(), p[1].toFloat())
++            path.close()
++            g.drawPath(path, fillPaint)
++
++            val foldRad = max(4.0, hypot(sdx, sdy) * 0.45).toFloat()
++            fillPaint.shader = RadialGradient(
++                crestP[0].toFloat(),
++                crestP[1].toFloat(),
++                foldRad,
++                argb(sailBellyHighlight, 0.25),
++                argb(sailShadow, 0.0),
++                Shader.TileMode.CLAMP,
++            )
++            g.drawPath(path, fillPaint)
++            fillPaint.shader = null
+ 
+-        fun lineCol(r: Int, gC: Int, bC: Int, aBase: Double): Int =
+-            Color.argb((aBase * alphaMul * 255.0).toInt().coerceIn(0, 255), r, gC, bC)
++            // Blue Diamond & 8-Pointed Star of Earendil
++            val emBlue = l.haze(l.shade(doubleArrayOf(0.15, 0.36, 0.72), sailLam * 0.9), hz)
++            val emSky = l.haze(l.shade(doubleArrayOf(0.30, 0.56, 0.86), sailLam), hz)
++            val starWhite = l.haze(l.shade(doubleArrayOf(0.98, 0.97, 0.93), max(0.7, sailLam)), hz)
++            val starGold = l.haze(l.shade(doubleArrayOf(0.94, 0.82, 0.46), max(0.7, sailLam)), hz)
++
++            val uc = 0.08
++            val vc = 0.44
++            val eC = sh(sail3D(uc, vc))
++            val eU = sh(sail3D(uc, vc - 0.28))
++            val eD = sh(sail3D(uc, vc + 0.28))
++            val eL = sh(sail3D(uc - 0.34, vc))
++            val eR = sh(sail3D(uc + 0.34, vc))
++
++            fillPaint.color = argb(emBlue, 0.92)
++            path.reset()
++            path.moveTo(eU[0].toFloat(), eU[1].toFloat())
++            path.lineTo(eR[0].toFloat(), eR[1].toFloat())
++            path.lineTo(eD[0].toFloat(), eD[1].toFloat())
++            path.lineTo(eL[0].toFloat(), eL[1].toFloat())
++            path.close()
++            g.drawPath(path, fillPaint)
+ 
+-        fun sideN(sd: Double): DoubleArray = V3.mul(bBasis.r, sd)
+-        val near = if (V3.dot(bBasis.r, toCam) > 0.0) 1.0 else -1.0
++            val axXx = (eR[0] - eL[0]) * 0.5
++            val axXy = (eR[1] - eL[1]) * 0.5
++            val axYx = (eU[0] - eD[0]) * 0.5
++            val axYy = (eU[1] - eD[1]) * 0.5
++            val medSpan = hypot(axXx, axXy)
++            if (medSpan > 2.2) {
++                fillPaint.color = argb(emSky, 0.94)
++                path.reset()
++                for (k in 0 until 16) {
++                    val ang = (k / 16.0) * PI * 2.0
++                    val px = eC[0] + axXx * 0.52 * cos(ang) + axYx * 0.56 * sin(ang)
++                    val py = eC[1] + axXy * 0.52 * cos(ang) + axYy * 0.56 * sin(ang)
++                    if (k == 0) path.moveTo(px.toFloat(), py.toFloat()) else path.lineTo(px.toFloat(), py.toFloat())
++                }
++                path.close()
++                g.drawPath(path, fillPaint)
+ 
+-        // Wake trail behind stern
+-        if (mirrorY == null) {
+-            for (i in 0 until 14) {
+-                val f0 = -5.0 - i * 4.0
+-                val f1 = -5.0 - (i + 1) * 4.0
+-                val w0 = 0.5 + i * 0.28
+-                val w1 = 0.5 + (i + 1) * 0.28
++                fillPaint.color = argb(starWhite, 0.96)
+                 path.reset()
+-                val coords = arrayOf(
+-                    doubleArrayOf(f0, -w0),
+-                    doubleArrayOf(f1, -w1),
+-                    doubleArrayOf(f1, w1),
+-                    doubleArrayOf(f0, w0),
+-                )
+-                coords.forEachIndexed { j, c ->
+-                    val w = V3.add(o, V3.add(V3.mul(bBasis.f, c[0]), V3.mul(bBasis.r, c[1])))
+-                    val q = pProj(w)
+-                    if (j == 0) path.moveTo(q[0].toFloat(), q[1].toFloat())
+-                    else path.lineTo(q[0].toFloat(), q[1].toFloat())
++                for (k in 0 until 16) {
++                    val ang = (k / 16.0) * PI * 2.0
++                    val rad = if (k % 2 == 0) (if (k % 4 == 0) 0.48 else 0.40) else 0.13
++                    val px = eC[0] + axXx * rad * cos(ang) + axYx * rad * 1.06 * sin(ang)
++                    val py = eC[1] + axXy * rad * cos(ang) + axYy * rad * 1.06 * sin(ang)
++                    if (k == 0) path.moveTo(px.toFloat(), py.toFloat()) else path.lineTo(px.toFloat(), py.toFloat())
+                 }
+                 path.close()
+-                val wakeAlpha = (0.22 * (1.0 - i / 14.0) * l.dayF + 0.05 * (1.0 - i / 14.0))
+-                fillPaint.shader = null
+-                fillPaint.color = Color.argb((wakeAlpha * 255.0).toInt().coerceIn(0, 255), 255, 255, 255)
+                 g.drawPath(path, fillPaint)
++
++                fillPaint.color = argb(starGold, 0.96)
++                g.drawCircle(eC[0].toFloat(), eC[1].toFloat(), max(0.7, medSpan * 0.10).toFloat(), fillPaint)
+             }
+         }
+ 
+-        // Hull sides: far -> near
+-        fun hullSide(sd: Double) {
+-            val top = ShipState.HULL_F.indices.map { i -> pt(ShipState.HULL_F[i], ShipState.HULL_H[i], sd * ShipState.HULL_W[i]) }
+-            val bot = ShipState.HULL_F.indices.reversed().map { i -> pt(ShipState.HULL_F[i], 0.0, sd * ShipState.HULL_WL[i]) }
+-            val lam = max(0.0, V3.dot(sideN(sd), sun))
+-            poly(top + bot, col(doubleArrayOf(0.93, 0.94, 0.95), 0.4 + 0.6 * lam), lineCol(30, 40, 55, 0.35))
+-
+-            val st1 = ShipState.HULL_F.indices.map { i -> pt(ShipState.HULL_F[i], ShipState.HULL_H[i] - 0.14, sd * (ShipState.HULL_W[i] - 0.005)) }
+-            val st2 = ShipState.HULL_F.indices.reversed().map { i -> pt(ShipState.HULL_F[i], ShipState.HULL_H[i] - 0.3, sd * (ShipState.HULL_W[i] - 0.07)) }
+-            poly(st1 + st2, col(doubleArrayOf(0.08, 0.13, 0.28), 0.5 + 0.5 * lam), null)
+-
+-            val af1 = ShipState.HULL_F.indices.map { i -> pt(ShipState.HULL_F[i], 0.0, sd * ShipState.HULL_WL[i]) }
+-            val af2 = ShipState.HULL_F.indices.reversed().map { i -> pt(ShipState.HULL_F[i], 0.24, sd * (ShipState.HULL_WL[i] + 0.1)) }
+-            poly(af1 + af2, col(doubleArrayOf(0.42, 0.09, 0.09), 0.4 + 0.5 * lam), null)
+-        }
+-        hullSide(-near)
+-        hullSide(near)
+-
+-        // Deck & transom
+-        val deckLeft = ShipState.HULL_F.indices.map { i -> pt(ShipState.HULL_F[i], ShipState.HULL_H[i], -ShipState.HULL_W[i]) }
+-        val deckRight = ShipState.HULL_F.indices.reversed().map { i -> pt(ShipState.HULL_F[i], ShipState.HULL_H[i], ShipState.HULL_W[i]) }
+-        poly(deckLeft + deckRight, col(doubleArrayOf(0.72, 0.62, 0.45), 0.5 + 0.4 * max(0.0, sun[1])), null)
+-
+-        if (V3.dot(bBasis.f, toCam) < 0.0) {
+-            poly(
+-                listOf(pt(-5.0, 0.85, -0.95), pt(-5.0, 0.85, 0.95), pt(-5.0, 0.0, 0.55), pt(-5.0, 0.0, -0.55)),
+-                col(doubleArrayOf(0.9, 0.91, 0.93), 0.45),
+-                null,
++        // 8. Soft subtle stern lantern at night (normal SRC_OVER alpha fade, no ADD halo)
++        if (l.night > 0.12) {
++            val sternLantern = sh(pt(-8.2, 2.1, 0.0))
++            val rad = max(1.6, 0.5 * scP).toFloat()
++            val outerR = max(2.0f, rad * 2.6f)
++            fillPaint.shader = RadialGradient(
++                sternLantern[0].toFloat(),
++                sternLantern[1].toFloat(),
++                outerR,
++                intArrayOf(
++                    Color.argb((0.82 * l.night * 255.0).toInt().coerceIn(0, 255), 255, 228, 162),
++                    Color.argb((0.25 * l.night * 255.0).toInt().coerceIn(0, 255), 255, 188, 105),
++                    Color.argb(0, 255, 160, 70),
++                ),
++                floatArrayOf(0f, 0.45f, 1f),
++                Shader.TileMode.CLAMP,
+             )
++            g.drawCircle(sternLantern[0].toFloat(), sternLantern[1].toFloat(), outerR, fillPaint)
++            fillPaint.shader = null
+         }
++    }
+ 
+-        // Cabin
+-        fun cab(sd: Double) {
+-            val lam = max(0.0, V3.dot(sideN(sd), sun))
+-            poly(
+-                listOf(pt(-2.0, 0.82, sd * 0.62), pt(-1.9, 1.35, sd * 0.5), pt(1.3, 1.4, sd * 0.5), pt(2.2, 0.84, sd * 0.62)),
+-                col(doubleArrayOf(0.95, 0.95, 0.96), 0.45 + 0.55 * lam),
+-                lineCol(30, 40, 55, 0.3),
+-            )
+-            if (sd == near) {
+-                for (i in 0 until 3) {
+-                    val f0 = -1.4 + i * 1.1
+-                    poly(
+-                        listOf(pt(f0, 1.0, sd * 0.58), pt(f0, 1.28, sd * 0.52), pt(f0 + 0.7, 1.3, sd * 0.52), pt(f0 + 0.7, 1.02, sd * 0.58)),
+-                        col(doubleArrayOf(0.1, 0.14, 0.2), 0.6),
+-                        null,
+-                    )
+-                }
++    private fun drawFellowshipFigures(
++        g: Canvas,
++        pt: (Double, Double, Double) -> DoubleArray,
++        sh: (DoubleArray) -> DoubleArray,
++        bBasis: Basis,
++        l: LightModel,
++        hz: Double,
++        scP: Double,
++        timeSec: Double,
++        nearSide: Double,
++        visAlpha: Double,
++    ) {
++        val railR = nearSide * 1.05
++        val figBaseU = 1.25
++        val sunF = AtmosphereMath.clamp(0.45 + 0.55 * max(0.0, V3.dot(bBasis.u, l.sun)), 0.3, 1.0)
++
++        fun drawPerson(
++            fPos: Double,
++            uOffset: Double,
++            rPos: Double,
++            height: Double,
++            shoulderW: Double,
++            robeCol: DoubleArray,
++            hairCol: DoubleArray,
++            waveArm: Boolean = false,
++            wizardHat: Boolean = false,
++            staff: Boolean = false,
++        ) {
++            val baseU = figBaseU + uOffset
++            val shL = sh(pt(fPos - shoulderW, baseU + height * 0.78, rPos))
++            val shR = sh(pt(fPos + shoulderW, baseU + height * 0.78, rPos))
++            val neck = sh(pt(fPos, baseU + height * 0.85, rPos))
++            val head = sh(pt(fPos, baseU + height * 0.93, rPos))
++            val hemL = sh(pt(fPos - shoulderW * 1.28, baseU, rPos))
++            val hemR = sh(pt(fPos + shoulderW * 1.28, baseU, rPos))
++
++            val col = l.haze(l.shade(robeCol, sunF), hz)
++            val colDark = l.haze(l.shade(robeCol, sunF * 0.62), hz)
++            val hCol = l.haze(l.shade(hairCol, sunF), hz)
++
++            val dx = hemL[0] - shR[0]
++            val dy = hemL[1] - shR[1]
++            if (dx * dx + dy * dy > 1e-4) {
++                fillPaint.shader = LinearGradient(
++                    shR[0].toFloat(),
++                    shR[1].toFloat(),
++                    hemL[0].toFloat(),
++                    hemL[1].toFloat(),
++                    argb(col, visAlpha),
++                    argb(colDark, visAlpha),
++                    Shader.TileMode.CLAMP,
++                )
++            } else {
++                fillPaint.shader = null
++                fillPaint.color = argb(col, visAlpha)
+             }
+-        }
+-        cab(-near)
+-        poly(
+-            listOf(pt(-1.9, 1.35, -0.5), pt(-1.9, 1.35, 0.5), pt(1.3, 1.4, 0.5), pt(1.3, 1.4, -0.5)),
+-            col(doubleArrayOf(0.95, 0.95, 0.96), 0.55 + 0.3 * max(0.0, sun[1])),
+-            null,
+-        )
+-        cab(near)
+-
+-        // Mast, boom, sails, rigging
+-        val mt = pt(1.4, 12.2, 0.0)
+-        val mb = pt(1.4, 1.4, 0.0)
+-        val bst = pt(-5.0, 1.0, 0.0)
+-        val bow = pt(5.4, 1.1, 0.0)
+-        val lee = env.lee
+-        val ba = env.boom
+-        val boomEnd = pt(1.4 - 5.1 * cos(ba), 1.6, lee * 5.1 * sin(ba))
+-        val tack = pt(1.4, 1.75, 0.0)
+-
+-        fun sailCol(a: DoubleArray, b: DoubleArray, c: DoubleArray): Int {
+-            val n = V3.norm(V3.cross(V3.sub(b, a), V3.sub(c, a)))
+-            val face = if (V3.dot(n, V3.sub(doubleArrayOf(0.0, 0.0, 0.0), a)) > 0.0) n else V3.mul(n, -1.0)
+-            val lam = V3.dot(face, sun)
+-            val back = max(0.0, -V3.dot(face, sun))
+-            return argb(
+-                l.haze(l.shade(doubleArrayOf(0.95, 0.92, 0.84), 0.5 + 0.5 * max(0.0, lam) + 0.45 * back * l.dayF), hazeK),
+-                alphaMul,
+-            )
+-        }
++            path.reset()
++            path.moveTo(hemL[0].toFloat(), hemL[1].toFloat())
++            path.lineTo(shL[0].toFloat(), shL[1].toFloat())
++            path.lineTo(neck[0].toFloat(), neck[1].toFloat())
++            path.lineTo(shR[0].toFloat(), shR[1].toFloat())
++            path.lineTo(hemR[0].toFloat(), hemR[1].toFloat())
++            path.close()
++            g.drawPath(path, fillPaint)
++            fillPaint.shader = null
+ 
+-        fun curve(a: DoubleArray, b: DoubleArray, c: DoubleArray, n: Int): List<DoubleArray> {
+-            return List(n + 1) { i ->
+-                val t = i.toDouble() / n
+-                V3.add(V3.add(V3.mul(a, (1.0 - t) * (1.0 - t)), V3.mul(b, 2.0 * (1.0 - t) * t)), V3.mul(c, t * t))
++            val headR = max(0.8, height * 0.068 * scP).toFloat()
++            fillPaint.color = argb(hCol, visAlpha)
++            g.drawCircle(head[0].toFloat(), head[1].toFloat(), headR, fillPaint)
++
++            if (waveArm) {
++                val wavePhase = sin(timeSec * 1.15)
++                val elbow = sh(pt(fPos + shoulderW * 1.35, baseU + height * 0.92 + wavePhase * 0.07, rPos + nearSide * 0.14))
++                val hand = sh(pt(fPos + shoulderW * 1.15 + wavePhase * 0.22, baseU + height * 1.16 + wavePhase * 0.05, rPos + nearSide * 0.22))
++                roundStrokePaint.color = argb(col, visAlpha)
++                roundStrokePaint.strokeWidth = max(0.8, 0.10 * scP).toFloat()
++                path.reset()
++                path.moveTo(shR[0].toFloat(), shR[1].toFloat())
++                path.lineTo(elbow[0].toFloat(), elbow[1].toFloat())
++                path.lineTo(hand[0].toFloat(), hand[1].toFloat())
++                g.drawPath(path, roundStrokePaint)
+             }
+-        }
+ 
+-        fun sail(a: DoubleArray, hd: DoubleArray, cl: DoubleArray, rb: Double, dr: Double) {
+-            val mid = V3.add(
+-                V3.lerp(hd, cl, 0.5),
+-                V3.mul(V3.norm(V3.sub(V3.lerp(hd, cl, 0.5), V3.lerp(a, hd, 0.5))), rb),
+-            )
+-            mid[2] += lee * dr
+-            val leech = curve(hd, mid, cl, 8)
+-            poly(listOf(a, hd) + leech.drop(1), sailCol(a, hd, cl), lineCol(60, 55, 45, 0.3))
+-            for (i in 1 until 4) {
+-                val t = i / 4.0
+-                val l0 = V3.lerp(a, hd, t * 0.92 + 0.04)
+-                val l1 = leech[((1.0 - t) * 8.0).roundToInt().coerceIn(0, 8)]
+-                line(l0, l1, 0.012, lineCol(90, 85, 70, 0.35))
++            if (wizardHat) {
++                val brimL = sh(pt(fPos - shoulderW * 1.0, baseU + height * 0.96, rPos))
++                val brimR = sh(pt(fPos + shoulderW * 1.0, baseU + height * 0.96, rPos))
++                val tip = sh(pt(fPos - shoulderW * 0.2, baseU + height * 1.25, rPos))
++                fillPaint.color = argb(col, visAlpha)
++                path.reset()
++                path.moveTo(brimL[0].toFloat(), brimL[1].toFloat())
++                path.lineTo(tip[0].toFloat(), tip[1].toFloat())
++                path.lineTo(brimR[0].toFloat(), brimR[1].toFloat())
++                path.close()
++                g.drawPath(path, fillPaint)
+             }
+-        }
+ 
+-        val jib = arrayOf(
+-            pt(5.0, 1.3, 0.0),
+-            pt(1.7, 10.6, 0.0),
+-            pt(0.6, 1.6, lee * (0.8 + 1.6 * sin(ba))),
+-        )
+-        sail(jib[0], jib[1], jib[2], 0.4, 0.0)
+-        line(mb, mt, 0.11, col(doubleArrayOf(0.75, 0.77, 0.8), 0.5))
+-        line(tack, boomEnd, 0.07, col(doubleArrayOf(0.75, 0.77, 0.8), 0.5))
+-        sail(tack, pt(1.4, 12.0, 0.0), boomEnd, 1.0, 0.5)
+-
+-        val rigging = listOf(
+-            mt to bow,
+-            mt to bst,
+-            pt(1.4, 7.0, 0.0) to pt(1.0, 0.85, 1.75),
+-            pt(1.4, 7.0, 0.0) to pt(1.0, 0.85, -1.75),
+-            mt to pt(1.1, 0.85, 1.7),
+-            mt to pt(1.1, 0.85, -1.7),
+-        )
+-        rigging.forEach { (a, b) -> line(a, b, 0.015, lineCol(40, 40, 45, 0.55)) }
+-        line(pt(1.4, 7.0, -0.9), pt(1.4, 7.0, 0.9), 0.02, lineCol(60, 60, 66, 0.8))
+-
+-        // Night navigation lights
+-        if (l.night > 0.05) {
+-            val cd = V3.norm(toCam)
+-            val fw = V3.dot(bBasis.f, cd)
+-            val sd = V3.dot(bBasis.r, cd)
+-            val side = abs(sd) < 0.18
+-            val lights = listOf(
+-                Triple(pt(4.7, 1.2, 0.35), doubleArrayOf(0.1, 1.0, 0.35), fw > -0.38 && (sd > 0.0 || side)),
+-                Triple(pt(4.7, 1.2, -0.35), doubleArrayOf(1.0, 0.15, 0.1), fw > -0.38 && (sd < 0.0 || side)),
+-                Triple(pt(-4.9, 1.9, 0.0), doubleArrayOf(1.0, 0.95, 0.85), fw < 0.38),
+-                Triple(mt, doubleArrayOf(1.0, 0.95, 0.85), true),
+-            )
+-            for ((pos, cLight, visible) in lights) {
+-                if (!visible) continue
+-                val q = pProj(pos)
+-                val r = max(4.0, k * 0.9).toFloat()
+-                val c0 = argb(cLight, 0.95 * l.night * alphaMul)
+-                val c1 = argb(cLight, 0.0)
+-                addPaint.shader = RadialGradient(
+-                    q[0].toFloat(),
+-                    q[1].toFloat(),
+-                    r,
+-                    c0,
+-                    c1,
+-                    Shader.TileMode.CLAMP,
+-                )
+-                g.drawRect(
+-                    q[0].toFloat() - r,
+-                    q[1].toFloat() - r,
+-                    q[0].toFloat() + r,
+-                    q[1].toFloat() + r,
+-                    addPaint,
+-                )
++            if (staff) {
++                val stB = sh(pt(fPos + shoulderW * 1.2, baseU, rPos + nearSide * 0.08))
++                val stT = sh(pt(fPos + shoulderW * 1.4, baseU + height * 1.12, rPos + nearSide * 0.10))
++                val staffCol = l.haze(l.shade(doubleArrayOf(0.82, 0.78, 0.66), 0.7), hz)
++                roundStrokePaint.color = argb(staffCol, visAlpha)
++                roundStrokePaint.strokeWidth = max(0.7, 0.07 * scP).toFloat()
++                g.drawLine(stB[0].toFloat(), stB[1].toFloat(), stT[0].toFloat(), stT[1].toFloat(), roundStrokePaint)
+             }
+-            addPaint.shader = null
+         }
++
++        // Galadriel on foredeck, slowly waving farewell
++        drawPerson(4.8, 0.08, railR * 0.85, 1.72, 0.20, doubleArrayOf(0.97, 0.97, 0.99), doubleArrayOf(0.95, 0.82, 0.46), waveArm = true)
++        // Frodo beside Galadriel & Gandalf
++        drawPerson(3.85, 0.06, railR * 0.80, 1.12, 0.15, doubleArrayOf(0.34, 0.42, 0.28), doubleArrayOf(0.24, 0.18, 0.13))
++        // Gandalf near the foredeck rail
++        drawPerson(2.8, 0.05, railR * 0.76, 1.82, 0.23, doubleArrayOf(0.80, 0.82, 0.85), doubleArrayOf(0.92, 0.93, 0.95), wizardHat = true, staff = true)
++        // Elrond aft behind the deck cabin
++        drawPerson(-6.8, 0.12, railR * 0.75, 1.74, 0.20, doubleArrayOf(0.20, 0.32, 0.56), doubleArrayOf(0.20, 0.19, 0.24))
+     }
+ }
+diff --git a/app/src/main/java/com/example/simulation/OverlayModels.kt b/app/src/main/java/com/example/simulation/OverlayModels.kt
+index bd12262..da0ed92 100644
+--- a/app/src/main/java/com/example/simulation/OverlayModels.kt
++++ b/app/src/main/java/com/example/simulation/OverlayModels.kt
+@@ -1,12 +1,13 @@
+ package com.example.simulation
+ 
+ import kotlin.math.PI
+-import kotlin.math.acos
+ import kotlin.math.atan2
+ import kotlin.math.cos
++import kotlin.math.exp
+ import kotlin.math.hypot
+ import kotlin.math.max
+ import kotlin.math.min
++import kotlin.math.pow
+ import kotlin.math.sin
+ import kotlin.math.sqrt
+ import kotlin.random.Random
+@@ -24,15 +25,14 @@ object V3 {
+     fun dot(a: DoubleArray, b: DoubleArray): Double =
+         a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+ 
+-    fun cross(a: DoubleArray, b: DoubleArray): DoubleArray =
+-        doubleArrayOf(
+-            a[1] * b[2] - a[2] * b[1],
+-            a[2] * b[0] - a[0] * b[2],
+-            a[0] * b[1] - a[1] * b[0],
+-        )
++    fun cross(a: DoubleArray, b: DoubleArray): DoubleArray = doubleArrayOf(
++        a[1] * b[2] - a[2] * b[1],
++        a[2] * b[0] - a[0] * b[2],
++        a[0] * b[1] - a[1] * b[0],
++    )
+ 
+     fun norm(a: DoubleArray): DoubleArray {
+-        val m = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).let { if (it == 0.0) 1.0 else it }
++        val m = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).let { if (it > 0.0) it else 1.0 }
+         return doubleArrayOf(a[0] / m, a[1] / m, a[2] / m)
+     }
+ 
+@@ -51,6 +51,23 @@ fun wrapRad(angle: Double): Double {
+     return a
+ }
+ 
++fun sampleSwellHeight(x: Double, z: Double, timeSec: Double, wind: Double, wdirRad: Double): Double {
++    var h = 0.0
++    val s = 0.04 + 0.24 * wind
++    val speedScale = 0.45 + 0.55 * wind
++    for (i in 0 until 4) {
++        val k = 0.2 * 1.5.pow(i)
++        val ang = wdirRad + sin(i * 5.31) * 0.85
++        val dx = cos(ang)
++        val dz = sin(ang)
++        val a = (s * 0.88.pow(i) / k) * 1.1
++        val th = k * (dx * x + dz * z) + sqrt(9.8 * k) * timeSec * speedScale + i * 1.7
++        val e = exp(sin(th) - 1.0)
++        h += a * (e - 0.4658)
++    }
++    return h
++}
++
+ enum class GullMode { FLAP, GLIDE, SOAR }
+ 
+ class GullState(
+@@ -139,11 +156,9 @@ class GullState(
+ 
+         val baseFreq = 1.92 + 0.22 * sin(sc * 9.0) + 0.14 * max(0.0, th)
+         if (a > 0.03) {
+-            // Keep advancing smoothly while amplitude fades so wings never freeze mid-stroke
+             val activeFreq = baseFreq * (0.35 + 0.65 * a)
+             fl += activeFreq * 6.2831853 * dt
+         } else {
+-            // Gently settle phase toward neutral glide arch
+             fl += wrapRad(0.2 - wrapRad(fl)) * min(1.0, dt * 1.5)
+         }
+     }
+@@ -181,20 +196,21 @@ class GullState(
+     }
+ }
+ 
+-data class ShipEnv(
+-    val lee: Double,
+-    val boom: Double,
+-    val heel: Double,
+-    val wave: Double,
+-)
++class WakePoint(var x: Double, var z: Double, var age: Double)
+ 
+ class ShipState(
+     var x: Double,
+     var z: Double,
+     var psi: Double,
+-    var v: Double = 2.6,
++    var v: Double = 3.6,
+     var fast: Boolean = false,
+     var t: Double = 0.0,
++    var bob: Double = 0.0,
++    var pitch: Double = 0.0,
++    var heel: Double = 0.0,
++    var curve: Double = 0.015,
++    val wake: MutableList<WakePoint> = mutableListOf(),
++    var wakeT: Double = 0.0,
+ ) {
+     fun rotWorld(d: Double) {
+         val c = cos(d)
+@@ -203,57 +219,73 @@ class ShipState(
+         val nz = x * s + z * c
+         x = nx
+         z = nz
+-        psi -= d
++        psi = wrapRad(psi - d)
++        for (w in wake) {
++            val wx = w.x * c - w.z * s
++            val wz = w.x * s + w.z * c
++            w.x = wx
++            w.z = wz
++        }
+     }
+ 
+-    fun step(dt: Double) {
+-        val speed = v * (if (fast) 4.0 else 1.0)
+-        x += sin(psi) * speed * dt
+-        z += cos(psi) * speed * dt
++    fun step(
++        dt: Double,
++        nowSec: Double = t,
++        wind: Double = 0.25,
++        windDir: Double = 48.0,
++        camEff: Double = 259.0,
++    ) {
+         t += dt
+-    }
++        val speed = if (fast) 12.5 else 3.6
++        val wander = sin(nowSec * 0.14) * 0.016
++        psi = wrapRad(psi + (curve + wander) * dt)
+ 
+-    fun env(windDir: Double, wind: Double, camE: Double): ShipEnv {
+-        val ww = (windDir - camE) * PI / 180.0
+-        val wvx = sin(ww)
+-        val wvz = cos(ww)
+-        val hvx = sin(psi)
+-        val hvz = cos(psi)
+-        val cosg = max(-1.0, min(1.0, -(wvx * hvx + wvz * hvz)))
+-        val beta = acos(cosg)
+-        val sd = if ((hvx * -wvz - hvz * -wvx) >= 0.0) 1.0 else -1.0
+-        return ShipEnv(
+-            lee = -sd,
+-            boom = max(0.12, min(1.4, beta * 0.5)),
+-            heel = -sd * (0.04 + 0.2 * wind) * min(1.0, sin(beta) * 1.4 + 0.1),
+-            wave = 0.3 + wind * 1.2,
+-        )
++        val wdirRad = (90.0 - (windDir - camEff)) * PI / 180.0
++        val sinP = sin(psi)
++        val cosP = cos(psi)
++
++        val hCenter = sampleSwellHeight(x, z, nowSec, wind, wdirRad)
++        val hBow = sampleSwellHeight(x + sinP * 7.5, z + cosP * 7.5, nowSec, wind, wdirRad)
++        val hStern = sampleSwellHeight(x - sinP * 7.5, z - cosP * 7.5, nowSec, wind, wdirRad)
++        val hPort = sampleSwellHeight(x - cosP * 2.6, z + sinP * 2.6, nowSec, wind, wdirRad)
++        val hStbd = sampleSwellHeight(x + cosP * 2.6, z - sinP * 2.6, nowSec, wind, wdirRad)
++
++        val targetBob = hCenter * 0.90
++        val targetPitch = AtmosphereMath.clamp(atan2(hBow - hStern, 15.0) * 1.2, -0.20, 0.20)
++        val waveRoll = AtmosphereMath.clamp(atan2(hPort - hStbd, 5.2) * 0.9, -0.18, 0.18)
++        val targetHeel = 0.04 + wind * 0.11 + waveRoll
++
++        val smooth = min(1.0, dt * 4.5)
++        bob += (targetBob - bob) * smooth
++        pitch += (targetPitch - pitch) * smooth
++        heel += (targetHeel - heel) * smooth
++
++        x += sinP * speed * dt
++        z += cosP * speed * dt
++
++        wakeT += dt
++        if (wakeT > (if (fast) 0.08 else 0.16)) {
++            wakeT = 0.0
++            wake.add(WakePoint(x - sinP * 8.6, z - cosP * 8.6, 0.0))
++            if (wake.size > 44) wake.removeAt(0)
++        }
++        for (w in wake) w.age += dt
+     }
+ 
+     companion object {
+-        val HULL_F = doubleArrayOf(-5.0, -4.2, -3.0, -1.5, 0.0, 1.5, 3.0, 4.2, 5.0, 5.6)
+-        val HULL_W = doubleArrayOf(0.95, 1.25, 1.55, 1.75, 1.8, 1.65, 1.3, 0.85, 0.4, 0.0)
+-        val HULL_H = doubleArrayOf(0.85, 0.82, 0.8, 0.8, 0.82, 0.9, 1.0, 1.1, 1.18, 1.26)
+-        val HULL_WL = doubleArrayOf(0.55, 0.8, 1.1, 1.25, 1.25, 1.05, 0.7, 0.3, 0.08, 0.0)
+-
+         fun spawn(near: Boolean, fast: Boolean): ShipState {
+-            val side = if (Random.nextDouble() < 0.5) -1.0 else 1.0
+-            val x0: Double
+-            val z0: Double
+-            val xt: Double
+-            val zt: Double
+-            if (near) {
+-                x0 = -170.0
+-                z0 = 300.0
+-                xt = 40.0
+-                zt = 110.0
+-            } else {
+-                x0 = side * (300.0 + Random.nextDouble() * 150.0)
+-                z0 = 420.0 + Random.nextDouble() * 220.0
+-                xt = -side * (20.0 + Random.nextDouble() * 60.0)
+-                zt = 110.0 + Random.nextDouble() * 90.0
+-            }
+-            return ShipState(x = x0, z = z0, psi = atan2(xt - x0, zt - z0), fast = fast)
++            val dir = if (near) 1.0 else if (Random.nextDouble() < 0.5) -1.0 else 1.0
++            val x0 = if (near) -64.0 else -dir * (180.0 + Random.nextDouble() * 80.0)
++            val z0 = if (near) 102.0 else 220.0 + Random.nextDouble() * 100.0
++            val xt = if (near) 56.0 else dir * (40.0 + Random.nextDouble() * 65.0)
++            val zt = if (near) 54.0 else 74.0 + Random.nextDouble() * 55.0
++            return ShipState(
++                x = x0,
++                z = z0,
++                psi = atan2(xt - x0, zt - z0),
++                fast = fast,
++                curve = if (near) -0.021 else dir * 0.015,
++            )
+         }
+     }
+ }
+diff --git a/app/src/main/java/com/example/simulation/SeaRenderer.kt b/app/src/main/java/com/example/simulation/SeaRenderer.kt
+index c11b187..0d4d046 100644
+--- a/app/src/main/java/com/example/simulation/SeaRenderer.kt
++++ b/app/src/main/java/com/example/simulation/SeaRenderer.kt
+@@ -170,12 +170,13 @@ class SeaRenderer(
+             listOf(
+                 "uRes", "uTilt", "uTime", "uCloud", "uWind", "uRain", "uFog", "uFlash",
+                 "uMoonPh", "uMoonL", "uStar", "uWDir", "uStarRot", "uBow", "uBolt", "uNight", "uVivid",
+-                "uObj", "uLook", "uLH", "uOv", "uNrm", "uSun", "uSunL", "uSunD", "uMoon",
++                "uSunsetStr", "uObj", "uLook", "uLH", "uNrm", "uSun", "uSunL", "uSunD", "uMoon",
+                 "uAmb", "uPole", "uSky", "uCloudLayers",
++                "uSunsetGlow", "uSunsetZenith", "uSunsetCloudWarm", "uSunsetCloudCool", "uSunsetWaterGlint",
+             ).forEach { name -> u1[name] = GLES20.glGetUniformLocation(p1, name) }
+ 
+             u2.clear()
+-            listOf("uScene", "uHud", "uRes", "uSceneRes", "uHudRect", "uTime", "uRain", "uFog", "uDrops")
++            listOf("uScene", "uOv", "uHud", "uRes", "uSceneRes", "uHudRect", "uTime", "uRain", "uFog", "uDrops")
+                 .forEach { name -> u2[name] = GLES20.glGetUniformLocation(p2, name) }
+ 
+             val texs = IntArray(5)
+@@ -226,11 +227,21 @@ class SeaRenderer(
+                 GLES20.glTexParameterf(GLES20.GL_TEXTURE_2D, 0x84FE, min(4f, maxAniso[0]))
+             }
+ 
++            val emptyOv = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
++            GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
++            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ovTex)
++            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, emptyOv, 0)
++            emptyOv.recycle()
++
+             GLES20.glUseProgram(p1)
+             GLES20.glUniform1i(u1.getValue("uSky"), 0)
+-            GLES20.glUniform1i(u1.getValue("uOv"), 2)
+             GLES20.glUniform1i(u1.getValue("uNrm"), 3)
+ 
++            GLES20.glUseProgram(p2)
++            GLES20.glUniform1i(u2.getValue("uScene"), 1)
++            GLES20.glUniform1i(u2.getValue("uOv"), 2)
++            GLES20.glUniform1i(u2.getValue("uHud"), 4)
++
+             ready = true
+             ovClearedEmpty = false
+             lastOvCam = null
+@@ -367,10 +378,13 @@ class SeaRenderer(
+             }
+         }
+ 
++        val timeSecD = now / 1000.0
++        val timeSec = timeSecD.toFloat()
++
+         val currentShip = ship
+         if (currentShip != null) {
+             currentShip.fast = s.fastShip
+-            currentShip.step(ds)
++            currentShip.step(ds, timeSecD, s.wind, s.windDir, camEff)
+             if (currentShip.z < 16.0 || currentShip.z > 1600.0 || abs(currentShip.x) > 1600.0) {
+                 ship = null
+                 nextAutoShipMs = now + 40_000L + Random.nextLong(80_000L)
+@@ -379,10 +393,19 @@ class SeaRenderer(
+             ship = ShipState.spawn(near = false, fast = s.fastShip)
+         }
+ 
+-        val timeSec = (now / 1000.0).toFloat()
+         val effectiveTiltX = if (s.gyroMode) 0.0 else tiltX
+         val effectiveTiltY = if (s.gyroMode) 0.0 else tiltY
+-        val rollWave = sin(now / 1000.0 * 0.45) * 0.04 * s.wind * s.wind * s.wind + roll * AtmosphereMath.D
++        val rollWave = sin(timeSecD * 0.45) * 0.04 * s.wind * s.wind * s.wind + roll * AtmosphereMath.D
++
++        val maxDim = max(cvWidth, cvHeight)
++        val targetOvMax = when (s.qualityMode) {
++            QualityMode.MAX -> 1440
++            QualityMode.AUTO -> 1200
++            QualityMode.ECO -> 900
++        }
++        val ovScale = if (maxDim > targetOvMax) targetOvMax.toFloat() / maxDim.toFloat() else 1f
++        val ovW = max(2, (cvWidth * ovScale).roundToInt())
++        val ovH = max(2, (cvHeight * ovScale).roundToInt())
+ 
+         val hasOverlayObjects = (ship != null && s.shipOn && ship!!.z > 14.0) || s.birdsOn
+         if (hasOverlayObjects || !ovClearedEmpty) {
+@@ -390,8 +413,8 @@ class SeaRenderer(
+             val light = lightModel
+             if (light != null) {
+                 val bmp: Bitmap = overlayRenderer.render(
+-                    width = sw,
+-                    height = sh,
++                    width = ovW,
++                    height = ovH,
+                     view = OverlayCanvasRenderer.ViewTransform(
+                         tx = effectiveTiltX,
+                         ty = effectiveTiltY,
+@@ -404,6 +427,7 @@ class SeaRenderer(
+                     windDir = s.windDir,
+                     wind = s.wind,
+                     camEff = camEff,
++                    timeSec = timeSecD,
+                     birds = birds,
+                     birdsOn = s.birdsOn,
+                 )
+@@ -426,8 +450,6 @@ class SeaRenderer(
+ 
+         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
+-        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ovTex)
+         GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, nrmTex)
+ 
+@@ -438,8 +460,11 @@ class SeaRenderer(
+             camEff = camEff,
+             windDir = s.windDir,
+             nowMs = System.currentTimeMillis(),
++            scenicMoon = s.scenicMoon,
++            autoMode = s.autoMode,
+         )
+ 
++        val spPal = p.sunsetPalette
+         GLES20.glUniform2f(u1.getValue("uRes"), sw.toFloat(), sh.toFloat())
+         GLES20.glUniform2f(u1.getValue("uTilt"), effectiveTiltX.toFloat(), effectiveTiltY.toFloat())
+         GLES20.glUniform1f(u1.getValue("uTime"), timeSec)
+@@ -457,6 +482,7 @@ class SeaRenderer(
+         GLES20.glUniform1f(u1.getValue("uBolt"), bolt.toFloat())
+         GLES20.glUniform1f(u1.getValue("uNight"), p.night2.toFloat())
+         GLES20.glUniform1f(u1.getValue("uVivid"), if (s.colorProfile == ColorProfile.VIVID) 1f else 0f)
++        GLES20.glUniform1f(u1.getValue("uSunsetStr"), p.sunsetStrength.toFloat())
+         GLES20.glUniform3fv(u1.getValue("uObj"), 1, p.obj, 0)
+         GLES20.glUniform3f(u1.getValue("uLook"), pit.toFloat(), (roll * AtmosphereMath.D).toFloat(), 0f)
+         GLES20.glUniform3f(
+@@ -477,15 +503,23 @@ class SeaRenderer(
+         GLES20.glUniform3f(u1.getValue("uMoon"), liveView.moon[0].toFloat(), liveView.moon[1].toFloat(), liveView.moon[2].toFloat())
+         GLES20.glUniform3f(u1.getValue("uAmb"), p.amb[0].toFloat(), p.amb[1].toFloat(), p.amb[2].toFloat())
+         GLES20.glUniform3f(u1.getValue("uPole"), liveView.pole[0].toFloat(), liveView.pole[1].toFloat(), liveView.pole[2].toFloat())
++        GLES20.glUniform3f(u1.getValue("uSunsetGlow"), spPal.horizonGlow[0].toFloat(), spPal.horizonGlow[1].toFloat(), spPal.horizonGlow[2].toFloat())
++        GLES20.glUniform3f(u1.getValue("uSunsetZenith"), spPal.zenithTint[0].toFloat(), spPal.zenithTint[1].toFloat(), spPal.zenithTint[2].toFloat())
++        GLES20.glUniform3f(u1.getValue("uSunsetCloudWarm"), spPal.cloudWarm[0].toFloat(), spPal.cloudWarm[1].toFloat(), spPal.cloudWarm[2].toFloat())
++        GLES20.glUniform3f(u1.getValue("uSunsetCloudCool"), spPal.cloudCool[0].toFloat(), spPal.cloudCool[1].toFloat(), spPal.cloudCool[2].toFloat())
++        GLES20.glUniform3f(u1.getValue("uSunsetWaterGlint"), spPal.waterGlint[0].toFloat(), spPal.waterGlint[1].toFloat(), spPal.waterGlint[2].toFloat())
+         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3)
+ 
+-        // Pass 2: Bicubic upscale, sharpen, glass droplets, crisp weather HUD, dither to screen
++        // Pass 2: Bicubic upscale, sharpen, crisp ship/gulls overlay, glass droplets, crisp weather HUD, dither
+         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+         GLES20.glViewport(0, 0, cvWidth, cvHeight)
+         GLES20.glUseProgram(p2)
+         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fbTex)
+         GLES20.glUniform1i(u2.getValue("uScene"), 1)
++        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
++        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ovTex)
++        GLES20.glUniform1i(u2.getValue("uOv"), 2)
+         GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, hudTex)
+         GLES20.glUniform1i(u2.getValue("uHud"), 4)
+diff --git a/app/src/main/java/com/example/simulation/SeaShaders.kt b/app/src/main/java/com/example/simulation/SeaShaders.kt
+index d6e3f9d..a5629e9 100644
+--- a/app/src/main/java/com/example/simulation/SeaShaders.kt
++++ b/app/src/main/java/com/example/simulation/SeaShaders.kt
+@@ -14,226 +14,564 @@ precision highp float;
+ #else
+ precision mediump float;
+ #endif
++
+ uniform vec2 uRes,uTilt;
+-uniform float uTime,uCloud,uWind,uRain,uFog,uFlash,uMoonPh,uMoonL,uStar,uWDir,uStarRot,uBow,uBolt,uShip,uNight,uVivid;
+-uniform vec3 uObj,uLook,uLH,uCloudLayers;uniform sampler2D uOv;
++uniform float uTime,uCloud,uWind,uRain,uFog,uFlash,uMoonPh,uMoonL,uStar,uWDir,uStarRot,uBow,uBolt,uNight,uVivid,uSunsetStr;
++uniform vec3 uObj,uLook,uLH,uCloudLayers;
+ uniform vec3 uSun,uSunL,uSunD,uMoon,uAmb,uPole;
++uniform vec3 uSunsetGlow,uSunsetZenith,uSunsetCloudWarm,uSunsetCloudCool,uSunsetWaterGlint;
+ uniform sampler2D uSky,uNrm;
++
+ float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+ float hash3(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}
+-float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+- return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}
+-float fbm(vec2 p){float a=.5,s=0.;for(int i=0;i<5;i++){s+=a*noise(p);p=mat2(1.6,1.2,-1.2,1.6)*p;a*=.5;}return s;}
+-vec3 lut(vec3 d){float az=clamp(atan(d.x,d.z),-1.6,1.6);float el=asin(clamp(d.y,0.,1.));
+- vec2 sz=vec2(64.,32.),tc=vec2(.5+az/3.2,sqrt(el/1.5707963))*sz-.5,i=floor(tc),fr=tc-i;fr=fr*fr*fr*(fr*(fr*6.-15.)+10.);
+- vec3 c=texture2D(uSky,(i+fr+.5)/sz).rgb+(hash(gl_FragCoord.xy*1.31)-.5)/170.;return c*c*4.;}
+-vec3 rotAxis(vec3 v,vec3 k,float a){float c=cos(a),s=sin(a);return v*c+cross(k,v)*s+k*dot(k,v)*(1.-c);}
+-float starField(vec3 rd){
+- vec3 q=rotAxis(rd,uPole,uStarRot);vec3 g=q*72.;vec3 id=floor(g);vec3 f=fract(g)-.5;
+- float h=hash3(id);vec3 o=vec3(hash3(id+1.7),hash3(id+3.1),hash3(id+5.3))-.5;
+- float dd=length(f-o*.7);float px=72.*1.4/uRes.y;
+- float b=smoothstep(max(.10,px),0.,dd)*step(.982,h)*(.25+.75*hash3(id+9.1));
+- return b*(.75+.25*sin(uTime*3.+h*60.));}
+-float milky(vec3 rd){vec3 q=rotAxis(rd,uPole,uStarRot);float band=exp(-pow(dot(q,normalize(vec3(.46,.12,.88)))*5.,2.));
+- return band*(.35+.65*fbm(q.xz*5.+q.y*3.))*.5;}
++
++float noise(vec2 p){
++  vec2 i=floor(p),f=fract(p);
++  f=f*f*(3.0-2.0*f);
++  return mix(
++    mix(hash(i),hash(i+vec2(1.0,0.0)),f.x),
++    mix(hash(i+vec2(0.0,1.0)),hash(i+vec2(1.0,1.0)),f.x),
++    f.y
++  );
++}
++
++float fbm(vec2 p){
++  float a=0.5,s=0.0;
++  for(int i=0;i<5;i++){
++    s+=a*noise(p);
++    p=mat2(1.6,1.2,-1.2,1.6)*p;
++    a*=0.5;
++  }
++  return s;
++}
++
++vec3 lut(vec3 d){
++  float az=clamp(atan(d.x,d.z),-1.6,1.6);
++  float el=asin(clamp(d.y,0.0,1.0));
++  vec2 sz=vec2(64.0,32.0);
++  vec2 tc=vec2(0.5+az/3.2,sqrt(el/1.5707963))*sz-0.5;
++  vec2 i=floor(tc),fr=tc-i;
++  fr=fr*fr*fr*(fr*(fr*6.0-15.0)+10.0);
++  vec3 c=texture2D(uSky,(i+fr+0.5)/sz).rgb+(hash(gl_FragCoord.xy*1.31)-0.5)/170.0;
++  return c*c*4.0;
++}
++
++vec3 rotAxis(vec3 v,vec3 k,float a){
++  float c=cos(a),s=sin(a);
++  return v*c+cross(k,v)*s+k*dot(k,v)*(1.0-c);
++}
++
++vec3 starField(vec3 rd){
++  vec3 q=rotAxis(rd,uPole,uStarRot);
++  vec3 total=vec3(0.0);
++  {
++    vec3 g=q*58.0;
++    vec3 id=floor(g),f=fract(g)-0.5;
++    float h=hash3(id);
++    vec3 o=vec3(hash3(id+1.7),hash3(id+3.1),hash3(id+5.3))-0.5;
++    float dd=length(f-o*0.65);
++    float px=58.0*1.85/uRes.y;
++    float b=smoothstep(max(0.16,px),0.0,dd)*step(0.964,h)*(0.45+0.85*hash3(id+9.1));
++    float tw=0.78+0.22*sin(uTime*(2.4+1.8*fract(h*37.0))+h*60.0);
++    float temp=hash3(id+13.7);
++    vec3 col=mix(vec3(1.0,0.82,0.62),mix(vec3(0.96,0.98,1.0),vec3(0.72,0.86,1.0),smoothstep(0.45,0.95,temp)),smoothstep(0.1,0.65,temp));
++    total+=col*b*tw*1.35;
++  }
++  {
++    vec3 g=q*116.0;
++    vec3 id=floor(g),f=fract(g)-0.5;
++    float h=hash3(id+29.1);
++    vec3 o=vec3(hash3(id+2.3),hash3(id+4.7),hash3(id+7.9))-0.5;
++    float dd=length(f-o*0.62);
++    float px=116.0*1.55/uRes.y;
++    float b=smoothstep(max(0.18,px),0.0,dd)*step(0.945,h)*(0.30+0.55*hash3(id+11.3));
++    total+=vec3(0.86,0.92,1.0)*b*0.72;
++  }
++  return total*smoothstep(0.0,0.14,rd.y);
++}
++
++vec3 milky(vec3 rd){
++  vec3 q=rotAxis(rd,uPole,uStarRot);
++  float galCoord=dot(q,normalize(vec3(0.44,0.18,0.88)));
++  float band=exp(-pow(galCoord*4.2,2.0));
++  float wide=exp(-pow(galCoord*2.1,2.0));
++  vec2 muv=vec2(atan(q.x,q.z)*2.4+q.y*1.8,galCoord*6.0);
++  float cloudTex=fbm(muv*1.9);
++  float fineTex=fbm(muv*4.8+vec2(3.7,1.9));
++  float rift=exp(-pow((galCoord+(cloudTex-0.5)*0.09)*16.0,2.0));
++  float coreMask=clamp(0.45+0.75*exp(-pow(q.y-0.15,2.0)*3.0),0.0,1.2);
++  vec3 coreCol=vec3(0.92,0.80,0.66);
++  vec3 armCol=vec3(0.48,0.62,0.96);
++  vec3 col=mix(armCol,coreCol,band*0.65*coreMask);
++  float lum=(band*(0.42+0.75*cloudTex)+wide*0.22*fineTex)*(1.0-0.52*rift);
++  return col*lum*0.72*smoothstep(0.0,0.16,rd.y);
++}
++
++float meteor(vec3 rd){
++  float period=6.5;
++  float cyc=floor(uTime/period);
++  float ph=fract(uTime/period);
++  if(ph>0.16)return 0.0;
++  float t=ph/0.16;
++  float r1=hash(vec2(cyc,1.7));
++  float r2=hash(vec2(cyc,5.3));
++  vec2 start=vec2((r1-0.5)*0.95,0.24+r2*0.28);
++  vec2 dir=normalize(vec2(r1>0.5?-0.82:0.82,-0.52));
++  vec2 p=rd.xy/max(rd.z,0.25);
++  vec2 head=start+dir*(t*0.34);
++  vec2 rel=p-head;
++  float along=dot(rel,-dir);
++  float perp=abs(dot(rel,vec2(-dir.y,dir.x)));
++  float len=0.085;
++  float streak=smoothstep(0.0028,0.0,perp)*smoothstep(0.0,0.015,along)*(1.0-smoothstep(0.02,len,along));
++  float env=smoothstep(0.0,0.15,t)*(1.0-smoothstep(0.55,1.0,t));
++  return streak*env*step(0.12,rd.y)*step(0.2,rd.z)*1.4;
++}
++
+ vec3 skyBase(vec3 rd){
+- vec3 c=lut(rd);
+- if(uVivid>.5){
+-  float bl=dot(c,vec3(.30,.59,.11));
+-  c=mix(vec3(bl),c,1.35);
+- }
+- float dayW=clamp((uSun.y+.04)/.20,0.,1.);
+- float ov=clamp((max(uCloud,uCloudLayers.y)-.25)*1.25,0.,1.)*dayW;
+- if(ov>.01){
+-  float lum=max(dot(c,vec3(.30,.59,.11)),dot(uAmb,vec3(.33))*1.6+.14);
+-  vec3 tint=mix(vec3(.86,.91,.96),vec3(.80,.89,1.0),uVivid);
+-  vec3 coolOv=tint*lum*(.82+.36*smoothstep(0.,.65,rd.y));
+-  coolOv*=1.-.40*uRain;
+-  c=mix(c,coolOv,ov*.82);
+- }
+- return c;}
++  vec3 c=lut(rd);
++  if(uVivid>0.5){
++    float bl=dot(c,vec3(0.30,0.59,0.11));
++    c=mix(vec3(bl),c,1.24);
++  }
++  if(uNight>0.01){
++    float h=clamp(rd.y,0.0,1.0);
++    vec3 nightZenith=vec3(0.012,0.024,0.062);
++    vec3 nightHorizon=vec3(0.036,0.062,0.128)*(1.0+0.35*uCloud);
++    vec3 nightSky=mix(nightHorizon,nightZenith,smoothstep(0.0,0.55,h));
++    float moonCos=max(dot(rd,uMoon),0.0);
++    nightSky+=vec3(0.06,0.09,0.16)*pow(moonCos,3.0)*uMoonL*(0.6+0.4*uCloud);
++    c=max(c,nightSky*uNight*(1.0-0.35*uSunsetStr));
++  }
++  if(uSunsetStr>0.01){
++    float lum=max(dot(c,vec3(0.30,0.59,0.11)),0.08);
++    float sDir=dot(normalize(vec3(rd.x,0.0,rd.z)+vec3(0.0,0.0,1e-4)),normalize(vec3(uSun.x,0.0,uSun.z)+vec3(0.0,0.0,1e-4)));
++    float towardSun=pow(clamp(sDir*0.5+0.5,0.0,1.0),1.6);
++    float antiSun=pow(clamp(-sDir*0.5+0.5,0.0,1.0),1.8);
++    float lowBand=exp(-max(rd.y,0.0)*6.5);
++    float midBand=exp(-pow((max(rd.y,0.0)-0.11)*7.5,2.0));
++    float highBand=smoothstep(0.12,0.68,max(rd.y,0.0));
++    float clearK=(1.0-0.55*uRain)*(1.0-0.45*uFog);
++    vec3 warmHaze=uSunsetGlow*(0.42+0.95*pow(towardSun,1.4))*max(lum*1.6,0.24);
++    vec3 venusBelt=mix(uSunsetGlow,uSunsetZenith,0.48)*vec3(1.12,0.85,1.08)*max(lum*1.1,0.14);
++    vec3 zenithCol=uSunsetZenith*max(lum*1.15,0.11);
++    c=mix(c,warmHaze,uSunsetStr*lowBand*(0.34+0.36*towardSun)*clearK);
++    c=mix(c,venusBelt,uSunsetStr*midBand*antiSun*0.32*clearK);
++    c=mix(c,zenithCol,uSunsetStr*highBand*0.38);
++    float sunCos=max(dot(rd,uSun),0.0);
++    float aureole=pow(sunCos,16.0)*0.14+pow(sunCos,85.0)*0.24;
++    c+=uSunsetGlow*aureole*uSunsetStr*(1.0-0.65*uCloud)*clearK;
++  }
++  float dayW=clamp((uSun.y+0.04)/0.18,0.0,1.0);
++  if(dayW>0.01&&uSunsetStr<0.85){
++    float h=clamp(rd.y,0.0,1.0);
++    float hzBand=exp(-h*7.5);
++    float skyLum=max(dot(c,vec3(0.30,0.59,0.11)),0.16);
++    vec3 pureDayHz=vec3(0.56,0.76,0.98)*max(skyLum*1.12,0.24);
++    float cleanK=dayW*(1.0-uSunsetStr)*(1.0-0.35*uCloud);
++    c=mix(c,pureDayHz,hzBand*0.72*cleanK);
++  }
++  float ov=clamp((max(uCloud,uCloudLayers.y)-0.32)*1.25,0.0,1.0)*dayW*(1.0-0.45*uSunsetStr);
++  if(ov>0.01){
++    float lum=max(dot(c,vec3(0.30,0.59,0.11)),dot(uAmb,vec3(0.33))*1.6+0.14);
++    vec3 tint=mix(vec3(0.86,0.91,0.96),vec3(0.80,0.89,1.0),uVivid);
++    vec3 coolOv=tint*lum*(0.82+0.36*smoothstep(0.0,0.65,rd.y));
++    coolOv*=1.0-0.40*uRain;
++    c=mix(c,coolOv,ov*0.75);
++  }
++  return c;
++}
++
+ vec4 clouds(vec3 rd){
+- float m=smoothstep(0.,.07,rd.y);
+- vec2 p=rd.xz/(rd.y+.18)*.55+vec2(uTime*.010*(.4+uWind),uTime*.004);
+- float f1=fbm(p*1.4);
+- float f2=fbm(p*3.3+3.1);
+- float midCov=max(uCloud*.88,uCloudLayers.y);
+- float lowCov=max(uCloud*.75,uCloudLayers.x);
+- float dMid=f1*.68+f2*.32;
+- float dLow=f1*.52+f2*.48;
+- float thrMid=.74-midCov*.66;
+- float thrLow=.78-lowCov*.62;
+- float aMid=smoothstep(thrMid,thrMid+.18,dMid);
+- float aLow=smoothstep(thrLow,thrLow+.15,dLow);
+- float a=clamp(max(aMid,aLow*1.05),0.,1.)*m;
+- float d2=fbm((p+uSun.xz*.06)*1.4);
+- float lit=clamp(.64+(f1-d2)*4.6,0.,1.);
+- if(uVivid>.5){lit=smoothstep(.08,.94,lit);}
+- float thick=clamp(max((dMid-thrMid)*2.2,(dLow-thrLow)*2.8),0.,1.);
+- float dayW=clamp((uSun.y+.03)/.20,0.,1.);
+- float sunLum=dot(uSunL,vec3(.30,.59,.11));
+- vec3 neutralSun=vec3(.96,.98,1.0)*max(sunLum,.35*dayW);
+- float sunsetWarmth=smoothstep(.38,.02,uSun.y)*(1.-smoothstep(.40,.80,uCloud));
+- vec3 cloudSun=mix(neutralSun,uSunL,sunsetWarmth);
+- float ambLum=dot(uAmb,vec3(.30,.59,.11));
+- vec3 coolSlate=mix(vec3(.78,.83,.90),vec3(.66,.76,.92),uVivid);
+- vec3 neutralAmb=mix(uAmb,coolSlate*max(ambLum,.18*dayW),dayW*clamp(uCloud*1.35,0.,1.));
+- vec3 under=neutralAmb*(.95-.26*thick-.12*lowCov*smoothstep(.2,.9,rd.y));
+- vec3 topCol=mix(neutralAmb*1.08,cloudSun,.75)*lit*(1.-.42*thick);
+- if(uVivid>.5){
+-  topCol=mix(topCol,vec3(1.,.99,.97)*max(dot(topCol,vec3(.33)),.32*dayW),.30*dayW);
+-  topCol*=1.16;
+- }
+- vec3 col=mix(under,topCol,.42+.58*lit);
+- col*=1.-.50*uRain;
+- return vec4(col,a);}
++  float m=smoothstep(0.0,0.065,rd.y);
++  vec2 p=rd.xz/(rd.y+0.18)*0.55+vec2(uTime*0.010*(0.4+uWind),uTime*0.004);
++  float f1=fbm(p*1.4);
++  float f2=fbm(p*3.3+3.1);
++  float midCov=max(uCloud*0.88,uCloudLayers.y);
++  float lowCov=max(uCloud*0.75,uCloudLayers.x);
++  float thrMid=0.74-midCov*0.66;
++  float thrLow=0.78-lowCov*0.62;
++  float dMid=f1*0.68+f2*0.32;
++  float dLow=f1*0.52+f2*0.48;
++  float aMid=smoothstep(thrMid,thrMid+0.18,dMid);
++  float aLow=smoothstep(thrLow,thrLow+0.15,dLow);
++  float a=clamp(max(aMid,aLow*1.05),0.0,1.0)*m;
++  if(uNight>0.05){
++    float breakNoise=fbm(p*0.95+vec2(7.3,2.1));
++    float clearRift=smoothstep(0.34,0.76,breakNoise)*(1.0-smoothstep(0.45,0.95,uRain));
++    a*=1.0-0.52*uNight*clearRift;
++  }
++  float d2=fbm((p+uSun.xz*0.06)*1.4);
++  float lit=clamp(0.64+(f1-d2)*4.6,0.0,1.0);
++  if(uVivid>0.5){lit=smoothstep(0.08,0.94,lit);}
++  float thick=clamp(max((dMid-thrMid)*2.2,(dLow-thrLow)*2.8),0.0,1.0);
++  float dayW=clamp((uSun.y+0.03)/0.20,0.0,1.0);
++  float sunLum=dot(uSunL,vec3(0.30,0.59,0.11));
++  vec3 neutralSun=vec3(0.96,0.98,1.0)*max(sunLum,0.35*dayW);
++  float sunsetWarmth=smoothstep(0.40,0.02,uSun.y)*(1.0-smoothstep(0.55,0.92,uCloud));
++  vec3 cloudSun=mix(neutralSun,uSunL,sunsetWarmth);
++  float ambLum=dot(uAmb,vec3(0.30,0.59,0.11));
++  vec3 coolSlate=mix(vec3(0.78,0.83,0.90),vec3(0.66,0.76,0.92),uVivid);
++  vec3 neutralAmb=mix(uAmb,coolSlate*max(ambLum,0.18*dayW),dayW*clamp(uCloud*1.35,0.0,1.0));
++  vec3 under=neutralAmb*(0.95-0.26*thick-0.12*lowCov*smoothstep(0.2,0.9,rd.y));
++  vec3 topCol=mix(neutralAmb*1.08,cloudSun,0.75)*lit*(1.0-0.42*thick);
++  if(uVivid>0.5){
++    topCol=mix(topCol,vec3(1.0,0.99,0.97)*max(dot(topCol,vec3(0.33)),0.32*dayW),0.28*dayW);
++    topCol*=1.12;
++  }
++  vec3 col=mix(under,topCol,0.42+0.58*lit);
++  if(uSunsetStr>0.01){
++    float sunCos=max(dot(rd,uSun),0.0);
++    float edgeMask=smoothstep(0.05,0.55,a)*(1.0-0.65*thick);
++    float lowAngle=smoothstep(0.45,0.02,rd.y);
++    float rimGlow=clamp(lit*0.65+pow(sunCos,3.5)*0.75+edgeMask*0.45,0.0,1.35);
++    float bottomLight=lowAngle*(0.55+0.45*pow(sunCos,1.5))*(1.0-0.52*thick);
++    float lightPower=max(sunLum,0.32)*(1.0-0.48*uRain);
++    vec3 warmLit=uSunsetCloudWarm*(0.65+0.85*rimGlow)*lightPower*(0.75+0.45*bottomLight);
++    vec3 coolShadow=uSunsetCloudCool*max(ambLum*1.4,0.16)*(0.75+0.35*(1.0-thick));
++    vec3 sunsetCloud=mix(coolShadow,warmLit,clamp(lit*0.55+bottomLight*0.55+pow(sunCos,4.0)*0.50,0.0,1.0));
++    float mieEdge=pow(sunCos,8.0)*edgeMask*(1.0-thick*0.6)*(1.0-0.5*uRain);
++    sunsetCloud+=uSunsetCloudWarm*mieEdge*0.95;
++    col=mix(col,sunsetCloud,clamp(uSunsetStr*0.92,0.0,1.0));
++  }
++  if(uNight>0.02){
++    float dMoon=fbm((p+uMoon.xz*0.05)*1.4);
++    float moonLit=clamp(0.55+(f1-dMoon)*4.4,0.0,1.0);
++    float moonCos=max(dot(rd,uMoon),0.0);
++    float thinEdge=(1.0-thick*0.72)*smoothstep(0.04,0.45,a);
++    float silverRim=pow(moonCos,4.5)*thinEdge*0.85+pow(moonCos,18.0)*(1.0-0.45*thick)*1.05;
++    vec3 nightBase=mix(vec3(0.018,0.032,0.072),vec3(0.052,0.088,0.165),moonLit*(1.0-0.45*thick));
++    vec3 silverGlow=vec3(0.68,0.82,1.0)*(0.14*moonLit+silverRim)*max(uMoonL,0.25);
++    vec3 nightCloud=nightBase+silverGlow;
++    if(uObj.x>0.5){
++      float ax=atan(rd.x,rd.z);
++      float du=abs(ax-uLH.x);
++      float beamSweep=uLH.y>0.5?pow(max(sin(uTime*(uLH.y<1.5?0.25:0.7)),0.0),4.0):0.6;
++      float lhHalo=exp(-du*du*42.0)*smoothstep(0.32,0.02,rd.y)*(0.25+0.75*beamSweep);
++      nightCloud+=vec3(1.0,0.78,0.42)*lhHalo*0.18*(1.0-0.5*thick);
++    }
++    col=mix(col,nightCloud,clamp(uNight*(1.0-0.35*uSunsetStr),0.0,1.0));
++  }
++  col*=1.0-0.44*uRain;
++  return vec4(col,a);
++}
++
+ vec3 sky(vec3 rd,bool disk){
+- vec3 c=skyBase(rd);
+- float up=step(0.,rd.y);
+- if(uStar>.01&&rd.y>0.){c+=vec3(.9,.95,1.)*starField(rd)*uStar*1.6+vec3(.5,.6,.9)*milky(rd)*uStar*.35;}
+- if(uMoon.y>-.1){float R=.038;vec3 t1=normalize(cross(vec3(0.,1.,0.),uMoon));vec3 t2=cross(uMoon,t1);
+-  vec2 l=vec2(dot(rd,t1),dot(rd,t2))/R;float r2=dot(l,l);
+-  if(dot(rd,uMoon)>0.){
+-   float a=6.2831853*uMoonPh;
+-   if(r2<1.){vec3 n=vec3(l.x,l.y,sqrt(1.-r2));float lam=dot(n,vec3(sin(a),0.,-cos(a)));
+-    float alb=.55+.45*fbm(l*3.+vec2(2.,5.));alb*=.8+.2*fbm(l*11.);
+-    c+=vec3(1.,.97,.9)*(clamp(lam*3.,0.,1.)*alb+.03)*uMoonL;}
+-   c+=vec3(.55,.65,.9)*uMoonL*.12*exp(-r2*.18);}}
+- vec4 cl=clouds(rd);
+- c=mix(c,cl.rgb,cl.a);
+- float highK=clamp(.35+uCloudLayers.z*1.1,0.,1.2);
+- float ci=fbm(vec2(rd.x*2.2,rd.z*8.5)/(rd.y+.35)+uTime*.01)*smoothstep(.04,.48,rd.y)*highK*.55;
+- float dayW=clamp((uSun.y+.03)/.20,0.,1.);
+- vec3 ciCol=mix(uAmb*1.25+uSunL*.22,vec3(.94,.96,1.)*max(dot(uAmb,vec3(.33))*1.5+.25,.35),dayW*clamp(uCloudLayers.z+uCloud*.5,0.,1.));
+- c=mix(c,ciCol,clamp((ci-.16)*1.35,0.,.46));
+- if(disk){float s=smoothstep(.99989,.99996,dot(rd,uSun));c+=uSunD*s*(1.-cl.a)*(1.-uCloud*.75)*up;}
+- {float sa=dot(rd,uSun);if(sa>.35&&uSun.y>-.04){vec3 t1=normalize(cross(vec3(0.,1.,0.),uSun));vec3 t2=cross(uSun,t1);
+-   float an=atan(dot(rd,t2),dot(rd,t1));float ray=fbm(vec2(an*6.,uTime*.02))*fbm(vec2(an*13.+4.,uTime*.03));
+-   float k=pow(max(sa,0.),7.)*smoothstep(.2,.75,uCloud)*(1.-.35*uCloud)*smoothstep(-.04,.2,uSun.y)*(1.-smoothstep(.55,.9,uSun.y));
+-   c+=uSunL*ray*k*.55*(.4+.6*(1.-cl.a));}}
+- if(uBow>.01){float ang=acos(clamp(dot(rd,-uSun),-1.,1.))*57.2958;
+-  for(int i=0;i<2;i++){float c0=i==0?41.:51.5;float x=(ang-(c0-1.6))/3.2;
+-   if(x>0.&&x<1.){float hue=(i==0?.76*(1.-x):.76*x);vec3 rb=clamp(abs(mod(hue*6.+vec3(0.,4.,2.),6.)-3.)-1.,0.,1.);
+-    float w=smoothstep(0.,.2,x)*smoothstep(1.,.8,x);c+=rb*w*uBow*(i==0?.9:.35)*(uAmb.g*3.+.05)*(1.-cl.a)*up;}}}
+- c+=vec3(.55,.6,.8)*uFlash*(.35+.65*smoothstep(0.,.6,rd.y))*1.2*up;
+- if(uFlash>.3){float x0=(uBolt-.5)*.9;float yy=rd.y/max(rd.z,.2);float ax=rd.x/max(rd.z,.2);
+-  float path=x0+(fbm(vec2(yy*22.,uBolt*9.))-.5)*.16+(fbm(vec2(yy*70.,uBolt*5.))-.5)*.04;
+-  c+=vec3(.7,.75,1.)*smoothstep(.012,0.,abs(ax-path))*step(0.,yy)*(1.-smoothstep(.2,.5,yy))*uFlash*1.8;}
+- return c;}
++  vec3 c=skyBase(rd);
++  float up=step(0.0,rd.y);
++  if(uStar>0.01&&rd.y>0.0){
++    c+=starField(rd)*uStar*1.45;
++    c+=milky(rd)*uStar*1.15;
++    if(uStar>0.30){
++      c+=vec3(0.95,0.97,1.0)*meteor(rd)*uStar;
++    }
++  }
++  vec3 moonContrib=vec3(0.0);
++  if(uMoon.y>-0.12){
++    float R=0.048;
++    vec3 t1=normalize(cross(vec3(0.0,1.0,0.0),uMoon));
++    vec3 t2=cross(uMoon,t1);
++    vec2 l=vec2(dot(rd,t1),dot(rd,t2))/R;
++    float r2=dot(l,l);
++    if(dot(rd,uMoon)>0.0){
++      float a=6.2831853*uMoonPh;
++      if(r2<1.0){
++        vec3 n=vec3(l.x,l.y,sqrt(1.0-r2));
++        float lam=dot(n,vec3(sin(a),0.08,-cos(a)));
++        float maria=fbm(l*2.3+vec2(1.8,4.2));
++        float craters=fbm(l*8.5+vec2(6.1,2.3));
++        float micro=fbm(l*20.0);
++        float alb=(0.46+0.42*smoothstep(0.28,0.72,maria))*(0.82+0.18*craters)*(0.9+0.1*micro);
++        float litFace=smoothstep(-0.08,0.28,lam);
++        float earthshine=0.075;
++        float limb=smoothstep(1.0,0.92,sqrt(r2));
++        moonContrib+=vec3(1.0,0.97,0.90)*((litFace*2.6+earthshine)*alb)*uMoonL*limb;
++      }
++      moonContrib+=vec3(0.72,0.84,1.0)*uMoonL*(0.28*exp(-r2*0.22)+0.085*exp(-r2*0.032));
++    }
++  }
++  vec4 cl=clouds(rd);
++  c=mix(c,cl.rgb,cl.a);
++  float moonVeil=1.0-cl.a*0.82;
++  c+=moonContrib*(moonVeil+cl.a*0.12*smoothstep(0.0,0.5,uMoonL))*up;
++  float highK=clamp(0.35+uCloudLayers.z*1.1,0.0,1.2);
++  float ci=fbm(vec2(rd.x*2.2,rd.z*8.5)/(rd.y+0.35)+uTime*0.01)*smoothstep(0.04,0.48,rd.y)*highK*0.55;
++  float dayW=clamp((uSun.y+0.03)/0.20,0.0,1.0);
++  vec3 ciDay=mix(uAmb*1.25+uSunL*0.22,vec3(0.94,0.96,1.0)*max(dot(uAmb,vec3(0.33))*1.5+0.25,0.35),dayW*clamp(uCloudLayers.z+uCloud*0.5,0.0,1.0));
++  vec3 ciNight=vec3(0.32,0.44,0.68)*max(uMoonL*0.35,0.08);
++  vec3 ciCol=mix(mix(ciDay,ciNight,uNight*0.85),uSunsetCloudWarm*max(dot(uAmb,vec3(0.33))*1.6+0.32,0.38),uSunsetStr*0.85);
++  c=mix(c,ciCol,clamp((ci-0.16)*1.35,0.0,0.46)*(1.0-cl.a*0.6));
++  if(disk){
++    float sunDot=dot(rd,uSun);
++    float edgeOut=mix(0.99986,0.99974,uSunsetStr);
++    float edgeIn=mix(0.99993,0.99985,uSunsetStr);
++    float s=smoothstep(edgeOut,edgeIn,sunDot);
++    float limb=smoothstep(edgeOut,0.99997,sunDot);
++    vec3 sunsetSunCore=mix(uSunsetGlow*vec3(1.25,0.68,0.24),vec3(1.0,0.95,0.78),limb);
++    vec3 pureSun=mix(uSunD*0.09,sunsetSunCore*2.9,uSunsetStr);
++    float corona=pow(max(sunDot,0.0),220.0)*0.55+pow(max(sunDot,0.0),34.0)*0.14*uSunsetStr;
++    vec3 diskCol=pureSun*s+mix(uSunL,uSunsetGlow,uSunsetStr*0.8)*corona*(1.0-0.55*uRain);
++    float sunVis=(1.0-cl.a*0.76)*up;
++    c=mix(c,c+diskCol,sunVis);
++  }
++  {
++    float sa=dot(rd,uSun);
++    if(sa>0.35&&uSun.y>-0.04){
++      vec3 t1=normalize(cross(vec3(0.0,1.0,0.0),uSun));
++      vec3 t2=cross(uSun,t1);
++      float an=atan(dot(rd,t2),dot(rd,t1));
++      float ray=fbm(vec2(an*6.0,uTime*0.02))*fbm(vec2(an*13.0+4.0,uTime*0.03));
++      float k=pow(max(sa,0.0),7.0)*smoothstep(0.2,0.75,uCloud)*(1.0-0.35*uCloud)*smoothstep(-0.04,0.2,uSun.y)*(1.0-smoothstep(0.55,0.9,uSun.y));
++      vec3 rayCol=mix(uSunL,uSunsetGlow*1.2,uSunsetStr*0.65);
++      c+=rayCol*ray*k*0.55*(0.4+0.6*(1.0-cl.a));
++    }
++  }
++  if(uBow>0.01){
++    float ang=acos(clamp(dot(rd,-uSun),-1.0,1.0))*57.2958;
++    for(int i=0;i<2;i++){
++      float c0=i==0?41.0:51.5;
++      float x=(ang-(c0-1.6))/3.2;
++      if(x>0.0&&x<1.0){
++        float hue=i==0?0.76*(1.0-x):0.76*x;
++        vec3 rb=clamp(abs(mod(hue*6.0+vec3(0.0,4.0,2.0),6.0)-3.0)-1.0,0.0,1.0);
++        float w=smoothstep(0.0,0.2,x)*smoothstep(1.0,0.8,x);
++        c+=rb*w*uBow*(i==0?0.9:0.35)*(uAmb.g*3.0+0.05)*(1.0-cl.a)*up;
++      }
++    }
++  }
++  c+=vec3(0.55,0.6,0.8)*uFlash*(0.35+0.65*smoothstep(0.0,0.6,rd.y))*1.2*up;
++  if(uFlash>0.3){
++    float x0=(uBolt-0.5)*0.9;
++    float yy=rd.y/max(rd.z,0.2);
++    float ax=rd.x/max(rd.z,0.2);
++    float path=x0+(fbm(vec2(yy*22.0,uBolt*9.0))-0.5)*0.16+(fbm(vec2(yy*70.0,uBolt*5.0))-0.5)*0.04;
++    c+=vec3(0.7,0.75,1.0)*smoothstep(0.012,0.0,abs(ax-path))*step(0.0,yy)*(1.0-smoothstep(0.2,0.5,yy))*uFlash*1.8;
++  }
++  return c;
++}
++
+ vec4 objects(vec3 rd,out vec3 glow){
+- float ax=atan(rd.x,rd.z),ay=asin(clamp(rd.y,-1.,1.));float pa=1.3/(uRes.y*1.15);
+- vec3 col=vec3(0.);float al=0.;glow=vec3(0.);
+- float la=atan(uSun.x,uSun.z);
+- vec3 hzc=skyBase(normalize(vec3(rd.x,.012,max(abs(rd.z),.1))));
+- if(uObj.x>.5){float u=ax-uLH.x;
+-  if(abs(u)<.22&&ay<.16&&ay>-.03){
+-   float by=-.0025,h=.07,w0=.0072,w1=.0048;
+-   float ux=abs(u)/.05;float isl=by+.0085*pow(max(1.-ux*ux,0.),1.6)*(.85+.3*noise(vec2(u*160.,2.)));
+-   float ti=(ay-(by+.007))/h;float tw=mix(w0,w1,clamp(ti,0.,1.));
+-   float nx=clamp(u/max(tw,1e-4),-1.,1.);float lam=clamp(nx*sin(la-uLH.x)+sqrt(1.-nx*nx)*cos(la-uLH.x)*.7+.15,0.,1.);
+-   vec3 lit=uAmb*2.2+uSunL*lam*.55;
+-   float aI=smoothstep(-pa,pa,isl-ay)*smoothstep(-pa,pa,ay+.0018)*step(abs(u),.05);
+-   col=vec3(.11,.1,.085)*(uAmb*2.4+uSunL*.45*(.3+.7*lam));al=aI;
+-   float inT=smoothstep(-pa,pa,tw-abs(u))*step(-.02,ti)*step(ti,1.);
+-   float band=step(.42,ti)*step(ti,.58);
+-   vec3 tc=mix(vec3(.9,.88,.84),vec3(.75,.12,.1),band)*lit*(.6+.4*(1.-abs(nx)*.5));
+-   col=mix(col,tc,inT);al=max(al,inT);
+-   float inG=smoothstep(-pa,pa,.0075-abs(u))*step(.97,ti)*step(ti,1.02);col=mix(col,vec3(.05)*lit,inG);al=max(al,inG);
+-   float inL=smoothstep(-pa,pa,.0036-abs(u))*step(1.02,ti)*step(ti,1.12);
+-   col=mix(col,mix(vec3(.04,.05,.07)*lit,vec3(1.,.82,.45)*(2.+uNight*30.),uNight),inL);al=max(al,inL);
+-   float ry=ti-1.12;float inR=smoothstep(-pa,pa,.0058*(1.-ry/.09)-abs(u))*step(0.,ry)*step(ry,.09);
+-   col=mix(col,vec3(.55,.08,.07)*lit,inR);al=max(al,inR);
+-   col=mix(col,hzc*(1.+.3*uFog),.42);}
+-  if(uNight>.01){float u2=ax-uLH.x,ayl=-.0025+.007+.07*1.07,dy=ay-ayl;
+-   glow+=vec3(1.,.8,.5)*exp(-(u2*u2+dy*dy)/(.0085*.0085))*uNight*5.;
+-   if(uLH.y>.5){
+-    float spd=uLH.y<1.5?.25:.7;
+-    for(int i=0;i<2;i++){float b=uTime*spd+float(i)*3.14159;float d=cos(b),sn=sin(b);
+-     float along=u2/(d*.7+(d<0.?-.03:.03));float vis=smoothstep(-.4,.2,sn)*step(0.,along)*step(along,1.2);
+-     float wd=.004+.012*along*along;glow+=vec3(1.,.9,.65)*vis*exp(-pow(dy/wd,2.))*(1.-along*.8)*uNight*1.2;}
+-    float fl=pow(max(sin(uTime*spd),0.),24.)+pow(max(-sin(uTime*spd),0.),24.);
+-    glow+=vec3(1.,.85,.6)*exp(-(u2*u2+dy*dy)/(.03*.03))*fl*uNight*4.;
+-   }else{
+-    float b=uLH.z;float d=cos(b),sn=sin(b);
+-    float along=u2/(d*.7+(d<0.?-.03:.03));float vis=smoothstep(-.4,.2,sn)*step(0.,along)*step(along,1.2);
+-    float wd=.004+.012*along*along;glow+=vec3(1.,.9,.65)*vis*exp(-pow(dy/wd,2.))*(1.-along*.8)*uNight*1.35;
+-    float fl=pow(max(sn,0.),24.);
+-    glow+=vec3(1.,.85,.6)*exp(-(u2*u2+dy*dy)/(.03*.03))*fl*uNight*4.;
+-   }}
+- }
+- return vec4(col,al);}
+-float swell(vec2 p,out vec2 gr){float h=0.;gr=vec2(0.);float S=.04+.24*uWind;
+- for(int i=0;i<6;i++){float fi=float(i);float k=.2*pow(1.5,fi);float ang=uWDir+sin(fi*5.31)*.85;vec2 d=vec2(cos(ang),sin(ang));
+-  float a=S*pow(.88,fi)/k*1.1;float th=k*dot(d,p)+sqrt(9.8*k)*uTime*(.45+.55*uWind)+fi*1.7;
+-  float e=exp(sin(th)-1.);h+=a*(e-.4658);gr+=d*a*e*cos(th)*k;}
+- return h;}
++  float ax=atan(rd.x,rd.z),ay=asin(clamp(rd.y,-1.0,1.0));
++  float pa=1.3/(uRes.y*1.15);
++  vec3 col=vec3(0.0);
++  float al=0.0;
++  glow=vec3(0.0);
++  float la=atan(uSun.x,uSun.z);
++  vec3 hzc=skyBase(normalize(vec3(rd.x,0.012,max(abs(rd.z),0.1))));
++  if(uObj.x>0.5){
++    float u=ax-uLH.x;
++    if(abs(u)<0.22&&ay<0.16&&ay>-0.03){
++      float by=-0.0025,h=0.07,w0=0.0072,w1=0.0048;
++      float ux=abs(u)/0.05;
++      float isl=by+0.0085*pow(max(1.0-ux*ux,0.0),1.6)*(0.85+0.3*noise(vec2(u*160.0,2.0)));
++      float ti=(ay-(by+0.007))/h;
++      float tw=mix(w0,w1,clamp(ti,0.0,1.0));
++      float nx=clamp(u/max(tw,1e-4),-1.0,1.0);
++      float lam=clamp(nx*sin(la-uLH.x)+sqrt(1.0-nx*nx)*cos(la-uLH.x)*0.7+0.15,0.0,1.0);
++      vec3 lit=uAmb*2.2+mix(uSunL,uSunsetGlow*1.1,uSunsetStr*0.45)*lam*0.55+vec3(0.04,0.07,0.13)*uNight;
++      float aI=smoothstep(-pa,pa,isl-ay)*smoothstep(-pa,pa,ay+0.0018)*step(abs(u),0.05);
++      col=vec3(0.11,0.1,0.085)*(uAmb*2.4+uSunL*0.45*(0.3+0.7*lam)+vec3(0.06,0.09,0.14)*uNight);
++      al=aI;
++      float inT=smoothstep(-pa,pa,tw-abs(u))*step(-0.02,ti)*step(ti,1.0);
++      float band=step(0.42,ti)*step(ti,0.58);
++      vec3 tc=mix(vec3(0.9,0.88,0.84),vec3(0.75,0.12,0.1),band)*lit*(0.6+0.4*(1.0-abs(nx)*0.5));
++      col=mix(col,tc,inT);
++      al=max(al,inT);
++      float inG=smoothstep(-pa,pa,0.0075-abs(u))*step(0.97,ti)*step(ti,1.02);
++      col=mix(col,vec3(0.05)*lit,inG);
++      al=max(al,inG);
++      float inL=smoothstep(-pa,pa,0.0036-abs(u))*step(1.02,ti)*step(ti,1.12);
++      col=mix(col,mix(vec3(0.04,0.05,0.07)*lit,vec3(1.0,0.82,0.45)*(2.0+uNight*30.0),uNight),inL);
++      al=max(al,inL);
++      float ry=ti-1.12;
++      float inR=smoothstep(-pa,pa,0.0058*(1.0-ry/0.09)-abs(u))*step(0.0,ry)*step(ry,0.09);
++      col=mix(col,vec3(0.55,0.08,0.07)*lit,inR);
++      al=max(al,inR);
++      col=mix(col,hzc*(1.0+0.3*uFog),0.36);
++    }
++    if(uNight>0.01){
++      float u2=ax-uLH.x,ayl=-0.0025+0.007+0.07*1.07,dy=ay-ayl;
++      glow+=vec3(1.0,0.8,0.5)*exp(-(u2*u2+dy*dy)/(0.0085*0.0085))*uNight*5.0;
++      if(uLH.y>0.5){
++        float spd=uLH.y<1.5?0.25:0.7;
++        for(int i=0;i<2;i++){
++          float b=uTime*spd+float(i)*3.14159;
++          float d=cos(b),sn=sin(b);
++          float along=u2/(d*0.7+(d<0.0?-0.03:0.03));
++          float vis=smoothstep(-0.4,0.2,sn)*step(0.0,along)*step(along,1.2);
++          float wd=0.004+0.012*along*along;
++          glow+=vec3(1.0,0.9,0.65)*vis*exp(-pow(dy/wd,2.0))*(1.0-along*0.8)*uNight*1.35;
++        }
++        float fl=pow(max(sin(uTime*spd),0.0),24.0)+pow(max(-sin(uTime*spd),0.0),24.0);
++        glow+=vec3(1.0,0.85,0.6)*exp(-(u2*u2+dy*dy)/(0.03*0.03))*fl*uNight*4.0;
++      }else{
++        float b=uLH.z;
++        float d=cos(b),sn=sin(b);
++        float along=u2/(d*0.7+(d<0.0?-0.03:0.03));
++        float vis=smoothstep(-0.4,0.2,sn)*step(0.0,along)*step(along,1.2);
++        float wd=0.004+0.012*along*along;
++        glow+=vec3(1.0,0.9,0.65)*vis*exp(-pow(dy/wd,2.0))*(1.0-along*0.8)*uNight*1.45;
++        float fl=pow(max(sn,0.0),24.0);
++        glow+=vec3(1.0,0.85,0.6)*exp(-(u2*u2+dy*dy)/(0.03*0.03))*fl*uNight*4.0;
++      }
++    }
++  }
++  return vec4(col,al);
++}
++
++float swell(vec2 p,out vec2 gr){
++  float h=0.0;
++  gr=vec2(0.0);
++  float S=0.04+0.24*uWind;
++  for(int i=0;i<6;i++){
++    float fi=float(i);
++    float k=0.2*pow(1.5,fi);
++    float ang=uWDir+sin(fi*5.31)*0.85;
++    vec2 d=vec2(cos(ang),sin(ang));
++    float a=S*pow(0.88,fi)/k*1.1;
++    float th=k*dot(d,p)+sqrt(9.8*k)*uTime*(0.45+0.55*uWind)+fi*1.7;
++    float e=exp(sin(th)-1.0);
++    h+=a*(e-0.4658);
++    gr+=d*a*e*cos(th)*k;
++  }
++  return h;
++}
++
+ vec3 sea(vec3 ro,vec3 rd){
+- float t=ro.y/(-rd.y);vec2 gr;
+- if(t<500.){for(int i=0;i<3;i++){vec3 p=ro+rd*t;float h=swell(p.xz,gr);t+=(p.y-h)/(-rd.y)*.9;}}
+- t=clamp(t,0.,6000.);vec3 p=ro+rd*t;float h0=swell(p.xz,gr);
+- float fade=exp(-t*.012);float mv=.5+uWind;
+- vec4 n1=texture2D(uNrm,p.xz*.11+vec2(uTime*.011,uTime*.007)*mv),n2=texture2D(uNrm,p.xz*.33+vec2(-uTime*.02,uTime*.014)*mv);
+- float A=uWind*.8+.06;
+- vec2 dn=((n1.rg*2.-1.)*.7+(n2.rg*2.-1.)*.5)*A*.35*(.3+.7*fade);
+- vec3 n=normalize(vec3(-gr.x+dn.x,1.,-gr.y+dn.y));
+- n=normalize(mix(n,vec3(0.,1.,0.),clamp(t/400.,0.,.85)));
+- vec3 r=reflect(rd,n);r.y=abs(r.y);
+- float F=.02+.98*pow(clamp(1.-dot(n,-rd),0.,1.),5.);
+- vec3 refl=sky(r,false);
+- vec3 gl2;vec4 ob2=objects(r,gl2);refl=mix(refl,ob2.rgb,ob2.a)+gl2;
+- float cloudOcc=1.-uCloud*.8;
+- refl+=uSunD*.012*pow(max(dot(r,uSun),0.),900.)*cloudOcc+uSunL*.15*pow(max(dot(r,uSun),0.),40.)*cloudOcc;
+- float sss=clamp(h0*.7+.45,0.,1.);
+- vec3 deepWater=mix(vec3(.01,.05,.075),vec3(.006,.075,.14),uVivid);
+- vec3 glowWater=mix(vec3(.04,.16,.13),vec3(.035,.26,.23),uVivid);
+- vec3 body=(deepWater+glowWater*sss)*(uAmb*2.4*(1.-.4*uCloud-.35*uRain)+uSunL*max(dot(n,uSun),0.)*.35);
+- vec3 col=mix(body,refl,F);
+- vec2 wd=vec2(cos(uWDir),sin(uWDir));
+- float fs=texture2D(uNrm,vec2(dot(p.xz,wd)*.09-uTime*.07,dot(p.xz,vec2(-wd.y,wd.x))*.36)).b;
+- float crest=smoothstep(.50,1.0,h0*1.25+fs*.8-.25+uWind*.2);
+- float ftex=smoothstep(.45,.75,n1.b)*smoothstep(.35,.7,n2.a);
+- float foam=clamp(crest*smoothstep(.45,.9,uWind)*(.25+1.1*ftex)*(1.-clamp(t/600.,0.,1.)),0.,1.);
+- float dayW2=clamp((uSun.y+.03)/.20,0.,1.);
+- float sunsetWarm2=smoothstep(.38,.02,uSun.y)*(1.-smoothstep(.40,.80,uCloud));
+- vec3 seaSun=mix(vec3(.95,.97,1.)*dot(uSunL,vec3(.30,.59,.11)),uSunL,sunsetWarm2);
+- vec3 foamC=(uAmb*1.8+mix(uSunL,seaSun,dayW2)*(.25+.5*max(dot(n,uSun),0.)))*.8;
+- col=mix(col,foamC,foam*.8);
+- float spray=foam*smoothstep(.5,1.,uWind);
+- col+=foamC*step(1.-spray*.07,hash(floor(gl_FragCoord.xy*.6)+floor(uTime*28.)))*.9;
+- col=mix(col,foamC*.9,smoothstep(.6,1.,uWind)*.18*exp(-t*.004));
+- float fg=1.-exp(-t*(.0007+uFog*.014+uRain*.003));
+- col=mix(col,skyBase(normalize(vec3(rd.x,.012,rd.z)))*(1.+uFog*.45),fg);
+- return col;}
+-float rainL(vec2 uv){float s=0.;
+- for(int i=0;i<3;i++){float fi=float(i);float N=42.+fi*38.;vec2 q=vec2(uv.x+uv.y*.28*(.3+uWind),uv.y);
+-  float col=floor(q.x*N);float rnd=hash(vec2(col,fi*7.3+1.));float lx=abs(fract(q.x*N)-.5);
+-  float y=fract(q.y*(1.1+fi*.45)+uTime*(1.3+fi*.55)*(.7+rnd)+rnd*9.);float len=.10+.12*rnd;
+-  float st=smoothstep(1.-len,1.,y)*(1.-smoothstep(.985,1.,y));
+-  s+=smoothstep(.13,.05,lx)*st*step(.42,rnd)*(.55-.16*fi);}
+- return s;}
+-vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
++  float t=ro.y/(-rd.y);
++  vec2 gr;
++  if(t<500.0){
++    for(int i=0;i<3;i++){
++      vec3 p=ro+rd*t;
++      float h=swell(p.xz,gr);
++      t+=(p.y-h)/(-rd.y)*0.9;
++    }
++  }
++  t=clamp(t,0.0,6000.0);
++  vec3 p=ro+rd*t;
++  float h0=swell(p.xz,gr);
++  float fade=exp(-t*0.012);
++  float mv=0.5+uWind;
++  vec4 n1=texture2D(uNrm,p.xz*0.11+vec2(uTime*0.011,uTime*0.007)*mv);
++  vec4 n2=texture2D(uNrm,p.xz*0.33+vec2(-uTime*0.02,uTime*0.014)*mv);
++  float A=uWind*0.8+0.06;
++  vec2 dn=((n1.rg*2.0-1.0)*0.7+(n2.rg*2.0-1.0)*0.5)*A*0.35*(0.3+0.7*fade);
++  vec3 n=normalize(vec3(-gr.x+dn.x,1.0,-gr.y+dn.y));
++  n=normalize(mix(n,vec3(0.0,1.0,0.0),clamp(t/400.0,0.0,0.85)));
++  vec3 r=reflect(rd,n);
++  r.y=abs(r.y);
++  float F=0.02+0.98*pow(clamp(1.0-dot(n,-rd),0.0,1.0),5.0);
++  vec3 refl=sky(r,false);
++  vec3 gl2;
++  vec4 ob2=objects(r,gl2);
++  refl=mix(refl,ob2.rgb,ob2.a)+gl2;
++
++  float cloudOcc=1.0-uCloud*0.70;
++  float sunRefl=max(dot(r,uSun),0.0);
++  float sharpGlint=pow(sunRefl,760.0);
++  float mediumPath=pow(sunRefl,54.0);
++  float broadSheen=pow(sunRefl,10.0)*uSunsetStr;
++  vec3 glintCol=mix(uSunL,uSunsetWaterGlint,uSunsetStr*0.78);
++  refl+=uSunD*0.014*sharpGlint*cloudOcc;
++  refl+=glintCol*(0.28*mediumPath+0.22*broadSheen)*cloudOcc*(1.0-0.55*uRain);
++
++  if(uMoonL>0.02&&uMoon.y>-0.08){
++    float moonRefl=max(dot(r,uMoon),0.0);
++    float mSharp=pow(moonRefl,620.0);
++    float mPath=pow(moonRefl,48.0);
++    float mBroad=pow(moonRefl,10.0);
++    float mVis=uMoonL*(1.0-uCloud*0.56)*(1.0-0.55*uRain);
++    vec3 moonSparkleCol=vec3(0.84,0.92,1.0);
++    refl+=moonSparkleCol*(1.55*mSharp+0.58*mPath+0.20*mBroad)*mVis;
++  }
++
++  float sss=clamp(h0*0.7+0.45,0.0,1.0);
++  vec3 deepWater=mix(vec3(0.01,0.05,0.075),vec3(0.006,0.075,0.14),uVivid);
++  vec3 glowWater=mix(vec3(0.04,0.16,0.13),vec3(0.035,0.25,0.22),uVivid);
++  vec3 nightAmbient=vec3(0.015,0.032,0.068)*uNight*(0.65+0.35*uMoonL);
++  vec3 body=(deepWater+glowWater*sss)*(uAmb*2.4*(1.0-0.4*uCloud-0.35*uRain)+uSunL*max(dot(n,uSun),0.0)*0.35+nightAmbient);
++  vec3 col=mix(body,refl,F);
++
++  vec2 wd=vec2(cos(uWDir),sin(uWDir));
++  float fs=texture2D(uNrm,vec2(dot(p.xz,wd)*0.09-uTime*0.07,dot(p.xz,vec2(-wd.y,wd.x))*0.36)).b;
++  float crest=smoothstep(0.50,1.0,h0*1.25+fs*0.8-0.25+uWind*0.2);
++  float ftex=smoothstep(0.45,0.75,n1.b)*smoothstep(0.35,0.7,n2.a);
++  float foam=clamp(crest*smoothstep(0.45,0.9,uWind)*(0.25+1.1*ftex)*(1.0-clamp(t/600.0,0.0,1.0)),0.0,1.0);
++  float dayW2=clamp((uSun.y+0.03)/0.20,0.0,1.0);
++  float sunsetWarm2=smoothstep(0.38,0.02,uSun.y)*(1.0-smoothstep(0.45,0.85,uCloud));
++  vec3 seaSun=mix(vec3(0.95,0.97,1.0)*dot(uSunL,vec3(0.30,0.59,0.11)),mix(uSunL,uSunsetWaterGlint,uSunsetStr*0.65),sunsetWarm2);
++  vec3 nightFoam=vec3(0.24,0.34,0.50)*uNight*(0.4+0.6*uMoonL);
++  vec3 foamC=(uAmb*1.8+mix(uSunL,seaSun,dayW2)*(0.25+0.5*max(dot(n,uSun),0.0))+nightFoam)*0.8;
++  col=mix(col,foamC,foam*0.8);
++
++  float spray=foam*smoothstep(0.5,1.0,uWind);
++  col+=foamC*step(1.0-spray*0.07,hash(floor(gl_FragCoord.xy*0.6)+floor(uTime*28.0)))*0.9;
++  col=mix(col,foamC*0.9,smoothstep(0.6,1.0,uWind)*0.18*exp(-t*0.004));
++
++  float fg=1.0-exp(-t*(0.0007+uFog*0.014+uRain*0.003));
++  vec3 horizonFogCol=skyBase(normalize(vec3(rd.x,0.012,rd.z)))*(1.0+uFog*0.42);
++  col=mix(col,horizonFogCol,fg);
++  return col;
++}
++
++float rainL(vec2 uv){
++  float s=0.0;
++  for(int i=0;i<3;i++){
++    float fi=float(i);
++    float N=42.0+fi*38.0;
++    vec2 q=vec2(uv.x+uv.y*0.28*(0.3+uWind),uv.y);
++    float col=floor(q.x*N);
++    float rnd=hash(vec2(col,fi*7.3+1.0));
++    float lx=abs(fract(q.x*N)-0.5);
++    float y=fract(q.y*(1.1+fi*0.45)+uTime*(1.3+fi*0.55)*(0.7+rnd)+rnd*9.0);
++    float len=0.10+0.12*rnd;
++    float st=smoothstep(1.0-len,1.0,y)*(1.0-smoothstep(0.985,1.0,y));
++    s+=smoothstep(0.13,0.05,lx)*st*step(0.42,rnd)*(0.55-0.16*fi);
++  }
++  return s;
++}
++
++vec3 filmicTone(vec3 x){
++  vec3 acesCurve=clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0);
++  float peak=max(x.r,max(x.g,x.b));
++  float compPeak=(peak*(1.95*peak+0.07))/(peak*(1.88*peak+0.62)+0.11);
++  vec3 hueKept=x*(compPeak/max(peak,1e-4));
++  float coreDesat=smoothstep(1.1,4.2,peak)*0.26;
++  vec3 warmCore=vec3(compPeak)*vec3(1.0,0.94,0.82);
++  vec3 sunsetCurve=clamp(mix(hueKept,warmCore,coreDesat),0.0,1.0);
++  return mix(acesCurve,sunsetCurve,0.55+0.45*uSunsetStr);
++}
++
+ void main(){
+- vec2 uv=(gl_FragCoord.xy-.5*uRes)/uRes.y;
+- float sw=uWind*uWind*uWind;
+- vec3 ro=vec3(0.,4.5+sin(uTime*.6)*.7*sw,0.);
+- float rl=sin(uTime*.45)*.04*sw+uLook.y;vec2 uv2=vec2(uv.x*cos(rl)-uv.y*sin(rl),uv.x*sin(rl)+uv.y*cos(rl));
+- vec3 rd=normalize(vec3(uv2.x+uTilt.x*.12,uv2.y+uTilt.y*.12-.10+tan(uLook.x)*1.15,1.15));
+- vec3 c=rd.y>=0.?sky(rd,true):sea(ro,rd);
+- {vec3 g1;vec4 ob=objects(rd,g1);c=mix(c,ob.rgb,ob.a)+g1;}
+- c*=1.-.4*uRain*smoothstep(.45,1.,uWind);
+- c=aces(c);c=pow(c,vec3(1./2.2));
+- {vec4 ov=texture2D(uOv,vec2(gl_FragCoord.x/uRes.x,1.-gl_FragCoord.y/uRes.y));c=c*(1.-ov.a)+ov.rgb;}
+- c+=vec3(.8,.85,.95)*rainL(uv)*uRain*.55;
+- if(uVivid>.5){
+-  float vl=dot(c,vec3(.299,.587,.114));
+-  c=mix(vec3(vl),c,1.30);
+-  c=mix(c,c*c*(3.-2.*c),.38);
+- }else{
+-  c=mix(c,c*c*(3.-2.*c),.25);
+- }
+- c+=(hash(gl_FragCoord.xy+fract(uTime)*91.)-.5)*.02;
+- c*=1.-.28*smoothstep(.5,1.15,length(uv*vec2(.9,1.)));
+- gl_FragColor=vec4(clamp(c,0.,1.),1.);
++  vec2 uv=(gl_FragCoord.xy-0.5*uRes)/uRes.y;
++  float sw=uWind*uWind*uWind;
++  vec3 ro=vec3(0.0,4.5+sin(uTime*0.6)*0.7*sw,0.0);
++  float rl=sin(uTime*0.45)*0.04*sw+uLook.y;
++  vec2 uv2=vec2(uv.x*cos(rl)-uv.y*sin(rl),uv.x*sin(rl)+uv.y*cos(rl));
++  vec3 rd=normalize(vec3(uv2.x+uTilt.x*0.12,uv2.y+uTilt.y*0.12-0.10+tan(uLook.x)*1.15,1.15));
++
++  vec3 c=rd.y>=0.0?sky(rd,true):sea(ro,rd);
++  {
++    vec3 g1;
++    vec4 ob=objects(rd,g1);
++    c=mix(c,ob.rgb,ob.a)+g1;
++  }
++  c*=1.0-0.4*uRain*smoothstep(0.45,1.0,uWind);
++  c=filmicTone(c);
++  c=pow(c,vec3(1.0/2.2));
++  c+=vec3(0.8,0.85,0.95)*rainL(uv)*uRain*0.55;
++
++  if(uVivid>0.5){
++    float vl=dot(c,vec3(0.299,0.587,0.114));
++    c=mix(vec3(vl),c,1.22);
++    c=mix(c,c*c*(3.0-2.0*c),0.28);
++  }else{
++    c=mix(c,c*c*(3.0-2.0*c),0.20);
++  }
++
++  c+=(hash(gl_FragCoord.xy+fract(uTime)*91.0)-0.5)*0.018;
++  c*=1.0-0.24*smoothstep(0.5,1.15,length(uv*vec2(0.9,1.0)));
++  gl_FragColor=vec4(clamp(c,0.0,1.0),1.0);
+ }
+ """
+ 
+@@ -243,70 +581,139 @@ precision highp float;
+ #else
+ precision mediump float;
+ #endif
+-uniform sampler2D uScene,uHud;uniform vec2 uRes,uSceneRes;uniform vec4 uHudRect;uniform float uTime,uRain,uFog,uDrops;
++
++uniform sampler2D uScene,uOv,uHud;
++uniform vec2 uRes,uSceneRes;
++uniform vec4 uHudRect;
++uniform float uTime,uRain,uFog,uDrops;
++
+ float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
++
+ vec3 bicubic(vec2 uv){
+- vec2 tc=uv*uSceneRes,tc1=floor(tc-.5)+.5,f=tc-tc1;
+- vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f);
+- vec2 w12=w1+w2,o12=w2/w12;
+- vec2 t0=(tc1-1.)/uSceneRes,t3=(tc1+2.)/uSceneRes,t12=(tc1+o12)/uSceneRes;
+- vec3 c=texture2D(uScene,vec2(t12.x,t0.y)).rgb*(w12.x*w0.y)+texture2D(uScene,vec2(t0.x,t12.y)).rgb*(w0.x*w12.y)+texture2D(uScene,t12).rgb*(w12.x*w12.y)
+-  +texture2D(uScene,vec2(t3.x,t12.y)).rgb*(w3.x*w12.y)+texture2D(uScene,vec2(t12.x,t3.y)).rgb*(w12.x*w3.y);
+- return max(c/(w12.x*w0.y+w0.x*w12.y+w12.x*w12.y+w3.x*w12.y+w12.x*w3.y),0.);}
++  vec2 tc=uv*uSceneRes,tc1=floor(tc-0.5)+0.5,f=tc-tc1;
++  vec2 w0=f*(-0.5+f*(1.0-0.5*f)),w1=1.0+f*f*(-2.5+1.5*f),w2=f*(0.5+f*(2.0-1.5*f)),w3=f*f*(-0.5+0.5*f);
++  vec2 w12=w1+w2,o12=w2/w12;
++  vec2 t0=(tc1-1.0)/uSceneRes,t3=(tc1+2.0)/uSceneRes,t12=(tc1+o12)/uSceneRes;
++  vec3 c=texture2D(uScene,vec2(t12.x,t0.y)).rgb*(w12.x*w0.y)
++        +texture2D(uScene,vec2(t0.x,t12.y)).rgb*(w0.x*w12.y)
++        +texture2D(uScene,t12).rgb*(w12.x*w12.y)
++        +texture2D(uScene,vec2(t3.x,t12.y)).rgb*(w3.x*w12.y)
++        +texture2D(uScene,vec2(t12.x,t3.y)).rgb*(w12.x*w3.y);
++  return max(c/(w12.x*w0.y+w0.x*w12.y+w12.x*w12.y+w3.x*w12.y+w12.x*w3.y),0.0);
++}
++
+ vec4 dropShape(vec2 p,vec2 c,vec2 rad,float seed,out float caus){
+- vec2 q=(p-c)/rad;float an=atan(q.y,q.x);float wob=1.+.1*sin(3.*an+seed*6.)+.06*sin(5.*an+seed*11.);
+- float r=length(q)/wob;float inside=smoothstep(1.,.88,r);
+- vec2 off=-q*rad*(1.5+.9*r*r)*inside;
+- float hl=smoothstep(.3,0.,length(q-vec2(-.38,.42)))*inside;
+- float edge=smoothstep(.5,1.,r)*inside;
+- caus=smoothstep(.5,.95,r)*smoothstep(-.2,.9,-q.y/(length(q)+.001))*inside;
+- return vec4(off,hl,edge);}
++  vec2 q=(p-c)/rad;
++  float an=atan(q.y,q.x);
++  float wob=1.0+0.1*sin(3.0*an+seed*6.0)+0.06*sin(5.0*an+seed*11.0);
++  float r=length(q)/wob;
++  float inside=smoothstep(1.0,0.88,r);
++  vec2 off=-q*rad*(1.5+0.9*r*r)*inside;
++  float hl=smoothstep(0.3,0.0,length(q-vec2(-0.38,0.42)))*inside;
++  float edge=smoothstep(0.5,1.0,r)*inside;
++  caus=smoothstep(0.5,0.95,r)*smoothstep(-0.2,0.9,-q.y/(length(q)+0.001))*inside;
++  return vec4(off,hl,edge);
++}
++
+ void layerStatic(vec2 uv,float sc,float seed,float prob,out vec2 off,out float hl,out float edge,out float caus){
+- float asp=uRes.x/uRes.y;vec2 st=vec2(uv.x*asp,uv.y)*sc;vec2 id=floor(st),f=fract(st);
+- float h=hash(id+seed),h2=hash(id+seed+11.3),h3=hash(id+seed+23.7);
+- float life=fract(uTime*(.008+.012*h2)+h3);float vis=smoothstep(0.,.1,life)*smoothstep(1.,.8,life)*step(h,prob);
+- vec2 c=vec2(.25+.5*h2,.25+.5*h3);float rr=.08+.22*h*h/(prob+.01);rr=min(rr,.3);
+- vec2 rad=vec2(rr,rr*(1.1+.25*h2));
+- vec4 d=dropShape(f,c,rad,h+seed,caus);caus*=vis;
+- off=d.xy*vis/vec2(sc*asp,sc);hl=d.z*vis;edge=d.w*vis;}
++  float asp=uRes.x/uRes.y;
++  vec2 st=vec2(uv.x*asp,uv.y)*sc;
++  vec2 id=floor(st),f=fract(st);
++  float h=hash(id+seed),h2=hash(id+seed+11.3),h3=hash(id+seed+23.7);
++  float life=fract(uTime*(0.008+0.012*h2)+h3);
++  float vis=smoothstep(0.0,0.1,life)*smoothstep(1.0,0.8,life)*step(h,prob);
++  vec2 c=vec2(0.25+0.5*h2,0.25+0.5*h3);
++  float rr=0.08+0.22*h*h/(prob+0.01);
++  rr=min(rr,0.3);
++  vec2 rad=vec2(rr,rr*(1.1+0.25*h2));
++  vec4 d=dropShape(f,c,rad,h+seed,caus);
++  caus*=vis;
++  off=d.xy*vis/vec2(sc*asp,sc);
++  hl=d.z*vis;
++  edge=d.w*vis;
++}
++
+ void layerSlide(vec2 uv,float sc,float seed,float prob,out vec2 off,out float hl,out float edge,out float caus,out float trail){
+- float asp=uRes.x/uRes.y;vec2 st=vec2(uv.x*asp,uv.y*.55)*sc;vec2 id=floor(st),f=fract(st);
+- float h=hash(id+seed),h2=hash(id+seed+11.3),h3=hash(id+seed+23.7);off=vec2(0.);hl=edge=caus=trail=0.;
+- float on=step(h,prob);if(on<.5)return;
+- float ph=uTime*(.045+.05*h2)+h3;float y=fract(ph+.05*sin(ph*21.+h*9.));float head=1.-y;
+- float xh=.5+(h2-.5)*.4+.03*sin(f.y*8.+h3*6.);
+- float L=1.1;float above=f.y-head;
+- float tw=.02*(1.-.5*clamp(above/L,0.,1.));
+- float tl=smoothstep(tw,tw*.3,abs(f.x-xh))*step(0.,above)*step(above,L)*(1.-above/L);
+- trail=tl;off+=vec2((f.x-xh)/tw*.0016,0.)*tl;
+- for(int i=0;i<4;i++){float fi=float(i);float by=head+.16+fi*.17;float bh=hash(id+seed+fi*7.7);
+-  if(bh>.35&&by<head+L){float rr=.03+.015*(1.-fi*.2);float cc;vec4 d=dropShape(f,vec2(xh+(bh-.5)*.03,by),vec2(rr,rr*1.15),bh,cc);
+-   off+=d.xy/vec2(sc*asp,sc*.55);hl+=d.z;edge=max(edge,d.w);caus+=cc;}}
+- float rr=.06+.05*h2;float cc;vec4 d=dropShape(f,vec2(xh,head),vec2(rr,rr*1.55),h,cc);
+- off+=d.xy/vec2(sc*asp,sc*.55);hl+=d.z;edge=max(edge,d.w);caus+=cc;}
++  float asp=uRes.x/uRes.y;
++  vec2 st=vec2(uv.x*asp,uv.y*0.55)*sc;
++  vec2 id=floor(st),f=fract(st);
++  float h=hash(id+seed),h2=hash(id+seed+11.3),h3=hash(id+seed+23.7);
++  off=vec2(0.0);
++  hl=edge=caus=trail=0.0;
++  float on=step(h,prob);
++  if(on<0.5)return;
++  float ph=uTime*(0.045+0.05*h2)+h3;
++  float y=fract(ph+0.05*sin(ph*21.0+h*9.0));
++  float head=1.0-y;
++  float xh=0.5+(h2-0.5)*0.4+0.03*sin(f.y*8.0+h3*6.0);
++  float L=1.1;
++  float above=f.y-head;
++  float tw=0.02*(1.0-0.5*clamp(above/L,0.0,1.0));
++  float tl=smoothstep(tw,tw*0.3,abs(f.x-xh))*step(0.0,above)*step(above,L)*(1.0-above/L);
++  trail=tl;
++  off+=vec2((f.x-xh)/tw*0.0016,0.0)*tl;
++  for(int i=0;i<4;i++){
++    float fi=float(i);
++    float by=head+0.16+fi*0.17;
++    float bh=hash(id+seed+fi*7.7);
++    if(bh>0.35&&by<head+L){
++      float rr=0.03+0.015*(1.0-fi*0.2);
++      float cc;
++      vec4 d=dropShape(f,vec2(xh+(bh-0.5)*0.03,by),vec2(rr,rr*1.15),bh,cc);
++      off+=d.xy/vec2(sc*asp,sc*0.55);
++      hl+=d.z;
++      edge=max(edge,d.w);
++      caus+=cc;
++    }
++  }
++  float rr=0.06+0.05*h2;
++  float cc;
++  vec4 d=dropShape(f,vec2(xh,head),vec2(rr,rr*1.55),h,cc);
++  off+=d.xy/vec2(sc*asp,sc*0.55);
++  hl+=d.z;
++  edge=max(edge,d.w);
++  caus+=cc;
++}
++
+ void main(){
+- vec2 uv=gl_FragCoord.xy/uRes;vec2 off=vec2(0.);float hl=0.,edge=0.,caus=0.,tr=0.;
+- if(uDrops>.5&&uRain>.03){
+-  vec2 o;float a,b,c,t;
+-  layerSlide(uv,8.,3.1,uRain*.8+.06,o,a,b,c,t);off+=o;hl+=a;edge=max(edge,b);caus+=c;tr=max(tr,t);
+-  layerStatic(uv,9.,17.,uRain*.8+.04,o,a,b,c);off+=o;hl+=a;edge=max(edge,b);caus+=c;
+-  layerStatic(uv,17.,41.,uRain*.85+.05,o,a,b,c);off+=o*.9;hl+=a;edge=max(edge,b);caus+=c;
+-  layerStatic(uv,52.,71.,uRain*.7+uFog*.3,o,a,b,c);off+=o*.5;hl+=a*.5;edge=max(edge,b*.6);}
+- vec2 suv=clamp(uv+off,.001,.999);
+- vec3 c=bicubic(suv);
+- c+=(c-texture2D(uScene,suv).rgb)*.55;
+- float lum=dot(c,vec3(.33));
+- c*=1.-edge*.42;c+=vec3(.9,.95,1.)*caus*.22*(.35+lum);c+=vec3(1.)*hl*.55;c=mix(c,c*1.2+.03,tr*.8);
+- c=mix(c,vec3(dot(c,vec3(.33)))*1.04+.01,uFog*.22);
+- c+=(hash(gl_FragCoord.xy)+hash(gl_FragCoord.xy+17.3)-1.)/255.;
+- c=clamp(c,0.,1.);
+- if(uHudRect.z>0.001){
+-  vec2 huv=(uv-uHudRect.xy)/uHudRect.zw;
+-  if(huv.x>=0.&&huv.x<=1.&&huv.y>=0.&&huv.y<=1.){
+-   vec4 hud=texture2D(uHud,vec2(huv.x,1.-huv.y));
+-   c=c*(1.-hud.a)+hud.rgb;
++  vec2 uv=gl_FragCoord.xy/uRes;
++  vec2 off=vec2(0.0);
++  float hl=0.0,edge=0.0,caus=0.0,tr=0.0;
++  if(uDrops>0.5&&uRain>0.03){
++    vec2 o;
++    float a,b,c,t;
++    layerSlide(uv,8.0,3.1,uRain*0.8+0.06,o,a,b,c,t);
++    off+=o;hl+=a;edge=max(edge,b);caus+=c;tr=max(tr,t);
++    layerStatic(uv,9.0,17.0,uRain*0.8+0.04,o,a,b,c);
++    off+=o;hl+=a;edge=max(edge,b);caus+=c;
++    layerStatic(uv,17.0,41.0,uRain*0.85+0.05,o,a,b,c);
++    off+=o*0.9;hl+=a;edge=max(edge,b);caus+=c;
++    layerStatic(uv,52.0,71.0,uRain*0.7+uFog*0.3,o,a,b,c);
++    off+=o*0.5;hl+=a*0.5;edge=max(edge,b*0.6);
++  }
++  vec2 suv=clamp(uv+off,0.001,0.999);
++  vec3 c=bicubic(suv);
++  c+=(c-texture2D(uScene,suv).rgb)*0.55;
++  {
++    vec4 ov=texture2D(uOv,vec2(suv.x,1.0-suv.y));
++    c=c*(1.0-ov.a)+clamp(ov.rgb,0.0,ov.a);
+   }
+- }
+- gl_FragColor=vec4(clamp(c,0.,1.),1.);}
++  float lum=dot(c,vec3(0.33));
++  c*=1.0-edge*0.42;
++  c+=vec3(0.9,0.95,1.0)*caus*0.22*(0.35+lum);
++  c+=vec3(1.0)*hl*0.55;
++  c=mix(c,c*1.2+0.03,tr*0.8);
++  c=mix(c,vec3(dot(c,vec3(0.33)))*1.04+0.01,uFog*0.22);
++  c+=(hash(gl_FragCoord.xy)+hash(gl_FragCoord.xy+17.3)-1.0)/255.0;
++  c=clamp(c,0.0,1.0);
++  if(uHudRect.z>0.001){
++    vec2 huv=(uv-uHudRect.xy)/uHudRect.zw;
++    if(huv.x>=0.0&&huv.x<=1.0&&huv.y>=0.0&&huv.y<=1.0){
++      vec4 hud=texture2D(uHud,vec2(huv.x,1.0-huv.y));
++      c=c*(1.0-hud.a)+hud.rgb;
++    }
++  }
++  gl_FragColor=vec4(clamp(c,0.0,1.0),1.0);
++}
+ """
+ }
+diff --git a/app/src/main/java/com/example/simulation/SeaState.kt b/app/src/main/java/com/example/simulation/SeaState.kt
+index 95afdbb..146be90 100644
+--- a/app/src/main/java/com/example/simulation/SeaState.kt
++++ b/app/src/main/java/com/example/simulation/SeaState.kt
+@@ -1,5 +1,8 @@
+ package com.example.simulation
+ 
++import kotlin.math.max
++import kotlin.math.pow
++
+ enum class QualityMode(val scale: Float, val targetFps: Int) {
+     AUTO(0.6f, 45),
+     ECO(0.5f, 24),
+@@ -87,6 +90,7 @@ data class SeaState(
+     val fastShip: Boolean = false,
+     val autoMode: Boolean = false,
+     val gyroMode: Boolean = false,
++    val scenicMoon: Boolean = true,
+     val camPitch: Double = 0.0,
+     val scrollMode: WallpaperScrollMode = WallpaperScrollMode.FIXED,
+     val screenCount: Int = 3,
+@@ -94,6 +98,8 @@ data class SeaState(
+     val scrollSpanDeg: Double = 90.0,
+     val scrollReverse: Boolean = false,
+     val colorProfile: ColorProfile = ColorProfile.VIVID,
++    val sunsetMode: SunsetMode = SunsetMode.RANDOM,
++    val activeSunsetId: SunsetVariantId = SunsetVariantId.CORAL,
+     val showWeatherHud: Boolean = true,
+     val weatherHudTopPct: Double = 0.14,
+     val cityName: String = "",
+@@ -139,6 +145,8 @@ data class FrameParams(
+     val rain: Double,
+     val fog: Double,
+     val flash: Double,
++    val sunsetStrength: Double = 0.0,
++    val sunsetPalette: SunsetPalette = SunsetPalettes.VARIANTS.getValue(SunsetVariantId.CORAL),
+     val amb: DoubleArray = doubleArrayOf(0.1, 0.1, 0.1),
+ )
+ 
+@@ -149,11 +157,22 @@ data class LightModel(
+     val amb: DoubleArray,
+     val sunL: DoubleArray,
+     val hazeColor: DoubleArray,
++    val sunsetWarm: DoubleArray = doubleArrayOf(1.0, 0.56, 0.28),
++    val sunsetStrength: Double = 0.0,
+ ) {
+-    fun shade(a: DoubleArray, l: Double): DoubleArray {
+-        val dl = maxOf(0.0, l - 0.3) * 0.85
++    fun shade(albedo: DoubleArray, f: Double): DoubleArray {
++        val sunTint = doubleArrayOf(
++            sunL[0] * (1.0 - sunsetStrength * 0.45) + sunsetWarm[0] * sunsetStrength * 0.36,
++            sunL[1] * (1.0 - sunsetStrength * 0.45) + sunsetWarm[1] * sunsetStrength * 0.30,
++            sunL[2] * (1.0 - sunsetStrength * 0.45) + sunsetWarm[2] * sunsetStrength * 0.28,
++        )
++        val ambBoost = 2.0 + 0.5 * sunsetStrength
++        val moonFill = doubleArrayOf(0.08 * night, 0.12 * night, 0.21 * night)
+         return DoubleArray(3) { k ->
+-            val x = a[k] * (amb[k] * 2.2 + sunL[k] * dl)
++            val x = max(
++                0.0,
++                albedo[k] * (amb[k] * ambBoost + sunTint[k] * f * 0.45 + moonFill[k] * (0.5 + 0.5 * f)),
++            )
+             disp(x)
+         }
+     }
+@@ -164,11 +183,11 @@ data class LightModel(
+ 
+     companion object {
+         fun aces(x: Double): Double {
+-            val v = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
++            val v = (x * (2.2 * x + 0.04)) / (x * (2.15 * x + 0.58) + 0.14)
+             return v.coerceIn(0.0, 1.0)
+         }
+ 
+-        fun disp(x: Double): Double = Math.pow(aces(x), 1.0 / 2.2)
++        fun disp(x: Double): Double = aces(x).pow(1.0 / 2.2)
+     }
+ }
+ 
+diff --git a/app/src/main/java/com/example/simulation/SunsetPalettes.kt b/app/src/main/java/com/example/simulation/SunsetPalettes.kt
+new file mode 100644
+index 0000000..e25db78
+--- /dev/null
++++ b/app/src/main/java/com/example/simulation/SunsetPalettes.kt
+@@ -0,0 +1,146 @@
++package com.example.simulation
++
++import kotlin.random.Random
++
++enum class SunsetVariantId(val label: String) {
++    GOLDEN("Золотой горизонт"),
++    CORAL("Коралловый бриз"),
++    CRIMSON("Алый закат"),
++    PASTEL("Пастельный персик"),
++    VIOLET("Сиреневые сумерки"),
++}
++
++enum class SunsetMode {
++    AUTO,
++    RANDOM,
++    GOLDEN,
++    CORAL,
++    CRIMSON,
++    PASTEL,
++    VIOLET;
++
++    fun toVariantIdOrNull(): SunsetVariantId? = when (this) {
++        GOLDEN -> SunsetVariantId.GOLDEN
++        CORAL -> SunsetVariantId.CORAL
++        CRIMSON -> SunsetVariantId.CRIMSON
++        PASTEL -> SunsetVariantId.PASTEL
++        VIOLET -> SunsetVariantId.VIOLET
++        AUTO, RANDOM -> null
++    }
++
++    companion object {
++        fun fromVariantId(id: SunsetVariantId): SunsetMode = when (id) {
++            SunsetVariantId.GOLDEN -> GOLDEN
++            SunsetVariantId.CORAL -> CORAL
++            SunsetVariantId.CRIMSON -> CRIMSON
++            SunsetVariantId.PASTEL -> PASTEL
++            SunsetVariantId.VIOLET -> VIOLET
++        }
++    }
++}
++
++data class SunsetPalette(
++    val id: SunsetVariantId,
++    val label: String,
++    val horizonGlow: DoubleArray,
++    val zenithTint: DoubleArray,
++    val cloudWarm: DoubleArray,
++    val cloudCool: DoubleArray,
++    val waterGlint: DoubleArray,
++    val suggestedCloud: Double,
++    val suggestedWind: Double,
++    val suggestedFog: Double,
++)
++
++object SunsetPalettes {
++    val VARIANTS: Map<SunsetVariantId, SunsetPalette> = mapOf(
++        SunsetVariantId.GOLDEN to SunsetPalette(
++            id = SunsetVariantId.GOLDEN,
++            label = "Золотой горизонт",
++            horizonGlow = doubleArrayOf(1.0, 0.56, 0.22),
++            zenithTint = doubleArrayOf(0.16, 0.30, 0.62),
++            cloudWarm = doubleArrayOf(1.0, 0.64, 0.30),
++            cloudCool = doubleArrayOf(0.30, 0.36, 0.56),
++            waterGlint = doubleArrayOf(1.0, 0.68, 0.34),
++            suggestedCloud = 0.24,
++            suggestedWind = 0.20,
++            suggestedFog = 0.0,
++        ),
++        SunsetVariantId.CORAL to SunsetPalette(
++            id = SunsetVariantId.CORAL,
++            label = "Коралловый бриз",
++            horizonGlow = doubleArrayOf(1.0, 0.42, 0.26),
++            zenithTint = doubleArrayOf(0.22, 0.25, 0.58),
++            cloudWarm = doubleArrayOf(1.0, 0.46, 0.34),
++            cloudCool = doubleArrayOf(0.29, 0.31, 0.52),
++            waterGlint = doubleArrayOf(1.0, 0.52, 0.34),
++            suggestedCloud = 0.44,
++            suggestedWind = 0.26,
++            suggestedFog = 0.0,
++        ),
++        SunsetVariantId.CRIMSON to SunsetPalette(
++            id = SunsetVariantId.CRIMSON,
++            label = "Алый закат",
++            horizonGlow = doubleArrayOf(0.98, 0.28, 0.16),
++            zenithTint = doubleArrayOf(0.18, 0.19, 0.46),
++            cloudWarm = doubleArrayOf(1.0, 0.34, 0.22),
++            cloudCool = doubleArrayOf(0.22, 0.22, 0.38),
++            waterGlint = doubleArrayOf(1.0, 0.40, 0.22),
++            suggestedCloud = 0.62,
++            suggestedWind = 0.42,
++            suggestedFog = 0.02,
++        ),
++        SunsetVariantId.PASTEL to SunsetPalette(
++            id = SunsetVariantId.PASTEL,
++            label = "Пастельный персик",
++            horizonGlow = doubleArrayOf(1.0, 0.66, 0.52),
++            zenithTint = doubleArrayOf(0.34, 0.40, 0.68),
++            cloudWarm = doubleArrayOf(1.0, 0.72, 0.60),
++            cloudCool = doubleArrayOf(0.46, 0.48, 0.66),
++            waterGlint = doubleArrayOf(1.0, 0.74, 0.58),
++            suggestedCloud = 0.36,
++            suggestedWind = 0.14,
++            suggestedFog = 0.16,
++        ),
++        SunsetVariantId.VIOLET to SunsetPalette(
++            id = SunsetVariantId.VIOLET,
++            label = "Сиреневые сумерки",
++            horizonGlow = doubleArrayOf(0.96, 0.40, 0.44),
++            zenithTint = doubleArrayOf(0.22, 0.18, 0.50),
++            cloudWarm = doubleArrayOf(0.98, 0.46, 0.52),
++            cloudCool = doubleArrayOf(0.26, 0.24, 0.46),
++            waterGlint = doubleArrayOf(0.98, 0.50, 0.48),
++            suggestedCloud = 0.48,
++            suggestedWind = 0.22,
++            suggestedFog = 0.04,
++        ),
++    )
++
++    val ORDER = listOf(
++        SunsetVariantId.CORAL,
++        SunsetVariantId.GOLDEN,
++        SunsetVariantId.CRIMSON,
++        SunsetVariantId.PASTEL,
++        SunsetVariantId.VIOLET,
++    )
++
++    fun pickRandom(exclude: SunsetVariantId? = null): SunsetVariantId {
++        val pool = if (exclude != null) ORDER.filter { it != exclude } else ORDER
++        return pool[Random.nextInt(pool.size)]
++    }
++
++    fun resolve(state: SeaState): SunsetPalette {
++        if (state.sunsetMode == SunsetMode.AUTO) {
++            return when {
++                state.fog >= 0.28 -> VARIANTS.getValue(SunsetVariantId.PASTEL)
++                state.storm > 0.4 || state.rain >= 0.45 || state.cloud >= 0.72 -> VARIANTS.getValue(SunsetVariantId.CRIMSON)
++                state.cloud >= 0.46 && state.wind >= 0.35 -> VARIANTS.getValue(SunsetVariantId.VIOLET)
++                state.cloud >= 0.28 -> VARIANTS.getValue(SunsetVariantId.CORAL)
++                state.fog >= 0.08 -> VARIANTS.getValue(SunsetVariantId.PASTEL)
++                else -> VARIANTS.getValue(SunsetVariantId.GOLDEN)
++            }
++        }
++        val explicit = state.sunsetMode.toVariantIdOrNull() ?: state.activeSunsetId
++        return VARIANTS[explicit] ?: VARIANTS.getValue(SunsetVariantId.CORAL)
++    }
++}
+diff --git a/app/src/main/java/com/example/ui/ControlsPanel.kt b/app/src/main/java/com/example/ui/ControlsPanel.kt
+index 33820d0..c06271d 100644
+--- a/app/src/main/java/com/example/ui/ControlsPanel.kt
++++ b/app/src/main/java/com/example/ui/ControlsPanel.kt
+@@ -28,6 +28,8 @@ import androidx.compose.material.icons.rounded.Explore
+ import androidx.compose.material.icons.rounded.FilterDrama
+ import androidx.compose.material.icons.rounded.Lightbulb
+ import androidx.compose.material.icons.rounded.MyLocation
++import androidx.compose.material.icons.rounded.NightsStay
++import androidx.compose.material.icons.rounded.Refresh
+ import androidx.compose.material.icons.rounded.Sailing
+ import androidx.compose.material.icons.rounded.Schedule
+ import androidx.compose.material.icons.rounded.ScreenRotation
+@@ -72,6 +74,8 @@ import com.example.simulation.AtmosphereMath
+ import com.example.simulation.ColorProfile
+ import com.example.simulation.LighthouseMode
+ import com.example.simulation.QualityMode
++import com.example.simulation.SunsetMode
++import com.example.simulation.SunsetPalettes
+ import com.example.simulation.TimePreset
+ import com.example.simulation.WallpaperScrollMode
+ import com.example.simulation.WeatherPreset
+@@ -93,7 +97,13 @@ fun ControlsPanel(
+     onCallShip: () -> Unit,
+     onSetLiveWallpaper: () -> Unit,
+     onFrameAllDay: () -> Unit,
++    onFrameTwilightMoon: () -> Unit,
++    onFrameAugustNight: () -> Unit,
++    onFrameCloudyNight: () -> Unit,
+     onFrameAllNight: () -> Unit,
++    onToggleScenicMoon: (Boolean) -> Unit,
++    onSelectSunsetMode: (SunsetMode) -> Unit,
++    onRollRandomSunset: () -> Unit,
+     onSelectRainbow: () -> Unit,
+     onSelectWeatherPreset: (WeatherPreset) -> Unit,
+     onSelectTimePreset: (TimePreset) -> Unit,
+@@ -217,6 +227,24 @@ fun ControlsPanel(
+                     onClick = onFrameAllDay,
+                     testTag = "preset_frame_all_day",
+                 )
++                PresetChip(
++                    label = stringResource(R.string.action_frame_twilight),
++                    selected = false,
++                    onClick = onFrameTwilightMoon,
++                    testTag = "preset_frame_twilight",
++                )
++                PresetChip(
++                    label = stringResource(R.string.action_frame_august),
++                    selected = false,
++                    onClick = onFrameAugustNight,
++                    testTag = "preset_frame_august",
++                )
++                PresetChip(
++                    label = stringResource(R.string.action_frame_cloudy_night),
++                    selected = false,
++                    onClick = onFrameCloudyNight,
++                    testTag = "preset_frame_cloudy_night",
++                )
+                 PresetChip(
+                     label = stringResource(R.string.action_frame_all_night),
+                     selected = false,
+@@ -272,6 +300,54 @@ fun ControlsPanel(
+                 )
+             }
+ 
++            // Sunset variants section
++            Text(
++                text = stringResource(R.string.sunset_mode_title),
++                style = MaterialTheme.typography.labelMedium,
++                color = SeaFoamInk.copy(alpha = 0.85f),
++            )
++            FlowRow(
++                horizontalArrangement = Arrangement.spacedBy(6.dp),
++                verticalArrangement = Arrangement.spacedBy(6.dp),
++            ) {
++                PresetChip(
++                    label = stringResource(R.string.sunset_mode_auto),
++                    selected = s.sunsetMode == SunsetMode.AUTO,
++                    onClick = { onSelectSunsetMode(SunsetMode.AUTO) },
++                    testTag = "sunset_mode_auto",
++                )
++                PresetChip(
++                    label = stringResource(R.string.sunset_mode_random),
++                    selected = s.sunsetMode == SunsetMode.RANDOM,
++                    onClick = { onSelectSunsetMode(SunsetMode.RANDOM) },
++                    testTag = "sunset_mode_random",
++                )
++                ActionPillChip(
++                    label = stringResource(R.string.action_next_sunset),
++                    icon = Icons.Rounded.Refresh,
++                    selected = false,
++                    onClick = onRollRandomSunset,
++                    testTag = "roll_random_sunset",
++                )
++            }
++            FlowRow(
++                horizontalArrangement = Arrangement.spacedBy(6.dp),
++                verticalArrangement = Arrangement.spacedBy(6.dp),
++            ) {
++                SunsetPalettes.ORDER.forEach { variantId ->
++                    val pal = SunsetPalettes.VARIANTS.getValue(variantId)
++                    val targetMode = SunsetMode.fromVariantId(variantId)
++                    val isSelected = s.sunsetMode == targetMode ||
++                        (s.sunsetMode == SunsetMode.RANDOM && s.activeSunsetId == variantId)
++                    PresetChip(
++                        label = pal.label,
++                        selected = isSelected,
++                        onClick = { onSelectSunsetMode(targetMode) },
++                        testTag = "sunset_variant_${variantId.name.lowercase()}",
++                    )
++                }
++            }
++
+             HorizontalDivider(color = GlassBorder)
+ 
+             // Sliders
+@@ -476,6 +552,13 @@ fun ControlsPanel(
+                     onCheckedChange = onToggleBirds,
+                     testTag = "toggle_birds",
+                 )
++                ToggleChip(
++                    label = stringResource(R.string.toggle_scenic_moon),
++                    icon = Icons.Rounded.NightsStay,
++                    checked = s.scenicMoon,
++                    onCheckedChange = onToggleScenicMoon,
++                    testTag = "toggle_scenic_moon",
++                )
+                 ToggleChip(
+                     label = stringResource(R.string.toggle_drops),
+                     icon = Icons.Rounded.WaterDrop,
+diff --git a/app/src/main/java/com/example/ui/SeaScreen.kt b/app/src/main/java/com/example/ui/SeaScreen.kt
+index 27a0495..5b5edb0 100644
+--- a/app/src/main/java/com/example/ui/SeaScreen.kt
++++ b/app/src/main/java/com/example/ui/SeaScreen.kt
+@@ -360,7 +360,13 @@ fun SeaScreen(
+                 onCallShip = viewModel::onCallShip,
+                 onSetLiveWallpaper = { launchLiveWallpaperPicker(context) },
+                 onFrameAllDay = { viewModel.onFrameAllTogether(night = false) },
++                onFrameTwilightMoon = viewModel::onFrameTwilightMoon,
++                onFrameAugustNight = viewModel::onFrameAugustNight,
++                onFrameCloudyNight = viewModel::onFrameCloudyNight,
+                 onFrameAllNight = { viewModel.onFrameAllTogether(night = true) },
++                onToggleScenicMoon = viewModel::onToggleScenicMoon,
++                onSelectSunsetMode = viewModel::onSelectSunsetMode,
++                onRollRandomSunset = viewModel::onRollRandomSunset,
+                 onSelectRainbow = viewModel::onSelectRainbow,
+                 onSelectWeatherPreset = viewModel::onSelectWeatherPreset,
+                 onSelectTimePreset = viewModel::onSelectTimePreset,
+diff --git a/app/src/main/java/com/example/ui/SeaViewModel.kt b/app/src/main/java/com/example/ui/SeaViewModel.kt
+index e8f898a..2b37a27 100644
+--- a/app/src/main/java/com/example/ui/SeaViewModel.kt
++++ b/app/src/main/java/com/example/ui/SeaViewModel.kt
+@@ -16,6 +16,8 @@ import com.example.simulation.LighthouseMode
+ import com.example.simulation.QualityMode
+ import com.example.simulation.SeaRenderer
+ import com.example.simulation.SeaState
++import com.example.simulation.SunsetMode
++import com.example.simulation.SunsetPalettes
+ import com.example.simulation.TimePreset
+ import com.example.simulation.WallpaperScrollMode
+ import com.example.simulation.WeatherPreset
+@@ -164,6 +166,13 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
+                         scrollSpanDeg = saved.scrollSpanDeg,
+                         scrollReverse = saved.scrollReverse,
+                         colorProfile = saved.colorProfile,
++                        scenicMoon = saved.scenicMoon,
++                        sunsetMode = saved.sunsetMode,
++                        activeSunsetId = if (saved.sunsetMode == SunsetMode.RANDOM) {
++                            SunsetPalettes.pickRandom()
++                        } else {
++                            saved.activeSunsetId
++                        },
+                         showWeatherHud = saved.showWeatherHud,
+                         weatherHudTopPct = saved.weatherHudTopPct,
+                         cityName = saved.cityName,
+@@ -381,6 +390,11 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
+         val doy = AtmosphereMath.doyNow()
+         val targetCam: Double
+         val targetHour: Double
++        val nextSunsetId = if (!night && s.sunsetMode == SunsetMode.RANDOM) {
++            SunsetPalettes.pickRandom(exclude = s.activeSunsetId)
++        } else {
++            s.activeSunsetId
++        }
+         if (night) {
+             val (h, c) = AtmosphereMath.findNightMoonLighthouseAlignment(s.lat, doy)
+             targetHour = h
+@@ -403,6 +417,7 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
+                     camPitch = 0.0,
+                     lhOn = true,
+                     shipOn = true,
++                    activeSunsetId = nextSunsetId,
+                 ),
+                 previewScreenIndex = null,
+                 activeTimePreset = null,
+@@ -417,6 +432,187 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
+         renderer.requestSpawnShip(_uiState.value.seaState.fastShip)
+     }
+ 
++    fun onFrameTwilightMoon() {
++        switchToManual()
++        val s = _uiState.value.seaState
++        val doy = AtmosphereMath.doyNow()
++        val targetCam = 263.0
++        val targetHour = AtmosphereMath.findTwilightSunsetMoonHour(s.lat, doy, targetCam - 6.0)
++        val nextSunsetId = if (s.sunsetMode == SunsetMode.RANDOM) {
++            SunsetPalettes.pickRandom(exclude = s.activeSunsetId)
++        } else {
++            s.activeSunsetId
++        }
++        timeRevision++
++        renderer.yawD = 0.0
++        renderer.pitD = 1.0
++        _uiState.update {
++            it.copy(
++                seaState = it.seaState.copy(
++                    t = targetHour,
++                    doy = doy,
++                    realTime = false,
++                    fastDay = false,
++                    scenicMoon = true,
++                    cam = targetCam,
++                    camPitch = 1.0,
++                    cloud = 0.26,
++                    cloudLow = 0.18,
++                    cloudMid = 0.26,
++                    cloudHigh = 0.22,
++                    wind = 0.22,
++                    rain = 0.0,
++                    fog = 0.0,
++                    storm = 0.0,
++                    lhOn = true,
++                    lhMode = LighthouseMode.FAST,
++                    shipOn = true,
++                    activeSunsetId = nextSunsetId,
++                ),
++                previewScreenIndex = null,
++                activeWeatherPreset = null,
++                activeTimePreset = null,
++                isRainbowActive = false,
++                statusMessage = appContext.getString(R.string.status_framed_twilight),
++            )
++        }
++        pushStateToRenderer()
++        persistCurrentState(immediate = true)
++        renderer.requestSpawnShip(_uiState.value.seaState.fastShip)
++    }
++
++    fun onFrameAugustNight() {
++        switchToManual()
++        val doy = AtmosphereMath.doyNow()
++        timeRevision++
++        renderer.yawD = 0.0
++        renderer.pitD = 1.0
++        _uiState.update {
++            it.copy(
++                seaState = it.seaState.copy(
++                    t = 23.4,
++                    doy = doy,
++                    realTime = false,
++                    fastDay = false,
++                    scenicMoon = true,
++                    cam = 263.0,
++                    camPitch = 1.0,
++                    cloud = 0.16,
++                    cloudLow = 0.10,
++                    cloudMid = 0.16,
++                    cloudHigh = 0.18,
++                    wind = 0.22,
++                    rain = 0.0,
++                    fog = 0.0,
++                    storm = 0.0,
++                    lhOn = true,
++                    lhMode = LighthouseMode.FAST,
++                    shipOn = true,
++                ),
++                previewScreenIndex = null,
++                activeWeatherPreset = null,
++                activeTimePreset = TimePreset.NIGHT,
++                isRainbowActive = false,
++                statusMessage = appContext.getString(R.string.status_framed_august),
++            )
++        }
++        pushStateToRenderer()
++        persistCurrentState(immediate = true)
++        renderer.requestSpawnShip(_uiState.value.seaState.fastShip)
++    }
++
++    fun onFrameCloudyNight() {
++        switchToManual()
++        val doy = AtmosphereMath.doyNow()
++        timeRevision++
++        renderer.yawD = 0.0
++        renderer.pitD = 1.0
++        _uiState.update {
++            it.copy(
++                seaState = it.seaState.copy(
++                    t = 23.4,
++                    doy = doy,
++                    realTime = false,
++                    fastDay = false,
++                    scenicMoon = true,
++                    cam = 263.0,
++                    camPitch = 1.0,
++                    cloud = 0.68,
++                    cloudLow = 0.55,
++                    cloudMid = 0.66,
++                    cloudHigh = 0.50,
++                    wind = 0.36,
++                    rain = 0.0,
++                    fog = 0.0,
++                    storm = 0.0,
++                    lhOn = true,
++                    lhMode = LighthouseMode.FAST,
++                    shipOn = true,
++                ),
++                previewScreenIndex = null,
++                activeWeatherPreset = null,
++                activeTimePreset = TimePreset.NIGHT,
++                isRainbowActive = false,
++                statusMessage = appContext.getString(R.string.status_framed_cloudy_night),
++            )
++        }
++        pushStateToRenderer()
++        persistCurrentState(immediate = true)
++    }
++
++    fun onToggleScenicMoon(enabled: Boolean) {
++        _uiState.update { it.copy(seaState = it.seaState.copy(scenicMoon = enabled)) }
++        pushStateToRenderer()
++        persistCurrentState(immediate = true)
++    }
++
++    fun onSelectSunsetMode(mode: SunsetMode) {
++        switchToManual()
++        val s = _uiState.value.seaState
++        val nextId = when (mode) {
++            SunsetMode.RANDOM -> SunsetPalettes.pickRandom(exclude = s.activeSunsetId)
++            SunsetMode.AUTO -> s.activeSunsetId
++            else -> mode.toVariantIdOrNull() ?: s.activeSunsetId
++        }
++        val palette = SunsetPalettes.VARIANTS.getValue(nextId)
++        val st = AtmosphereMath.sunTimes(s.lat, s.doy)
++        val sunsetHour = AtmosphereMath.findSunsetLighthouseHour(s.lat, s.doy, s.cam)
++        val currentEl = AtmosphereMath.solar(s.t, s.lat, s.doy).el * (180.0 / kotlin.math.PI)
++        val needSunsetTime = currentEl < -5.0 || currentEl > 14.0
++        val targetCloud = if (mode != SunsetMode.AUTO) palette.suggestedCloud else s.cloud
++        timeRevision++
++        _uiState.update {
++            it.copy(
++                seaState = it.seaState.copy(
++                    autoMode = false,
++                    realTime = false,
++                    fastDay = false,
++                    sunsetMode = mode,
++                    activeSunsetId = nextId,
++                    t = if (needSunsetTime) kotlin.math.max(sunsetHour, st.sunsetHours - 0.55) else s.t,
++                    cloud = targetCloud,
++                    cloudLow = targetCloud * 0.72,
++                    cloudMid = targetCloud * 0.92,
++                    cloudHigh = targetCloud * 0.66,
++                    wind = if (mode != SunsetMode.AUTO) palette.suggestedWind else s.wind,
++                    fog = if (mode != SunsetMode.AUTO) palette.suggestedFog else s.fog,
++                    rain = if (mode != SunsetMode.AUTO) 0.0 else s.rain,
++                    storm = if (mode != SunsetMode.AUTO) 0.0 else s.storm,
++                ),
++                activeWeatherPreset = null,
++                activeTimePreset = if (needSunsetTime) TimePreset.SUNSET else it.activeTimePreset,
++                isRainbowActive = false,
++                statusMessage = "Закат: ${palette.label}",
++            )
++        }
++        pushStateToRenderer()
++        persistCurrentState(immediate = true)
++    }
++
++    fun onRollRandomSunset() {
++        onSelectSunsetMode(SunsetMode.RANDOM)
++    }
++
+     fun onAutoButtonClicked(requestLocationPermission: () -> Unit) {
+         if (_uiState.value.seaState.autoMode) {
+             disableAutoMode()
+@@ -439,7 +635,11 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
+         viewModelScope.launch { prefsRepo.setAutoMode(false) }
+         _uiState.update {
+             it.copy(
+-                seaState = it.seaState.copy(autoMode = false),
++                seaState = it.seaState.copy(
++                    autoMode = false,
++                    sunsetMode = SunsetMode.RANDOM,
++                    activeSunsetId = SunsetPalettes.pickRandom(exclude = it.seaState.activeSunsetId),
++                ),
+                 sourceStatus = "",
+             )
+         }
+@@ -521,6 +721,7 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
+                     precipitationMm = snap.precipitationMm,
+                     realTime = true,
+                     fastDay = false,
++                    sunsetMode = SunsetMode.AUTO,
+                 )
+                 state.copy(
+                     seaState = nextSea,
+@@ -690,6 +891,11 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
+             TimePreset.NIGHT -> 23.5
+         }
+         val tNext = ((raw % 24.0) + 24.0) % 24.0
++        val nextSunsetId = if (preset == TimePreset.SUNSET && s.sunsetMode == SunsetMode.RANDOM) {
++            SunsetPalettes.pickRandom(exclude = s.activeSunsetId)
++        } else {
++            s.activeSunsetId
++        }
+         timeRevision++
+         _uiState.update {
+             it.copy(
+@@ -698,6 +904,7 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
+                     doy = doy,
+                     realTime = false,
+                     fastDay = false,
++                    activeSunsetId = nextSunsetId,
+                 ),
+                 activeTimePreset = preset,
+             )
+diff --git a/app/src/main/java/com/example/wallpaper/SeaWallpaperService.kt b/app/src/main/java/com/example/wallpaper/SeaWallpaperService.kt
+index ad653fe..08aa62d 100644
+--- a/app/src/main/java/com/example/wallpaper/SeaWallpaperService.kt
++++ b/app/src/main/java/com/example/wallpaper/SeaWallpaperService.kt
+@@ -188,6 +188,9 @@ class SeaWallpaperService : WallpaperService() {
+                     scrollSpanDeg = saved.scrollSpanDeg,
+                     scrollReverse = saved.scrollReverse,
+                     colorProfile = saved.colorProfile,
++                    scenicMoon = saved.scenicMoon,
++                    sunsetMode = saved.sunsetMode,
++                    activeSunsetId = saved.activeSunsetId,
+                     showWeatherHud = saved.showWeatherHud,
+                     weatherHudTopPct = saved.weatherHudTopPct,
+                     cityName = saved.cityName.ifBlank { currentState.cityName },
+@@ -231,6 +234,9 @@ class SeaWallpaperService : WallpaperService() {
+                     scrollSpanDeg = saved.scrollSpanDeg,
+                     scrollReverse = saved.scrollReverse,
+                     colorProfile = saved.colorProfile,
++                    scenicMoon = saved.scenicMoon,
++                    sunsetMode = saved.sunsetMode,
++                    activeSunsetId = saved.activeSunsetId,
+                     showWeatherHud = saved.showWeatherHud,
+                     weatherHudTopPct = saved.weatherHudTopPct,
+                     cityName = saved.cityName,
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index b3f8807..23bd711 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -70,4 +70,15 @@
+     <string name="wallpaper_description">Живое море, небо, реальная погода и управление гироскопом</string>
+     <string name="action_set_wallpaper">Живые обои</string>
+     <string name="status_wallpaper_picker_error">Откройте настройки телефона → Обои → Живые обои → «Море и небо»</string>
++    <string name="action_frame_twilight">Закат + луна</string>
++    <string name="action_frame_august">Август и маяк</string>
++    <string name="action_frame_cloudy_night">Облачная ночь</string>
++    <string name="toggle_scenic_moon">Луна в кадре</string>
++    <string name="sunset_mode_title">Закат: вариант</string>
++    <string name="sunset_mode_auto">По погоде</string>
++    <string name="sunset_mode_random">Случайный</string>
++    <string name="action_next_sunset">Новый закат</string>
++    <string name="status_framed_twilight">Заходящее солнце, молодая луна, маяк и парусник в одном кадре</string>
++    <string name="status_framed_august">Августовский Млечный Путь, яркие звёзды, луна и маяк</string>
++    <string name="status_framed_cloudy_night">Облачная ночь с просветами неба, лунным светом и маяком</string>
+ </resources>
+diff --git a/app/src/test/java/com/example/AtmosphereMathTest.kt b/app/src/test/java/com/example/AtmosphereMathTest.kt
+index db64dd1..6dae512 100644
+--- a/app/src/test/java/com/example/AtmosphereMathTest.kt
++++ b/app/src/test/java/com/example/AtmosphereMathTest.kt
+@@ -4,6 +4,9 @@ import com.example.simulation.AtmosphereMath
+ import com.example.simulation.GullState
+ import com.example.simulation.SeaState
+ import com.example.simulation.ShipState
++import com.example.simulation.SunsetMode
++import com.example.simulation.SunsetPalettes
++import com.example.simulation.SunsetVariantId
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertTrue
+ import org.junit.Test
+@@ -67,4 +70,31 @@ class AtmosphereMathTest {
+         ship.step(0.5)
+         assertTrue(ship.x != sx0 || ship.z != sz0)
+     }
++
++    @Test
++    fun sunsetPalettesResolveAutoAndManualModes() {
++        val clearAuto = SeaState(sunsetMode = SunsetMode.AUTO, cloud = 0.08, fog = 0.0)
++        assertEquals(SunsetVariantId.GOLDEN, SunsetPalettes.resolve(clearAuto).id)
++
++        val stormAuto = SeaState(sunsetMode = SunsetMode.AUTO, cloud = 0.85, storm = 0.7)
++        assertEquals(SunsetVariantId.CRIMSON, SunsetPalettes.resolve(stormAuto).id)
++
++        val manual = SeaState(sunsetMode = SunsetMode.VIOLET)
++        assertEquals(SunsetVariantId.VIOLET, SunsetPalettes.resolve(manual).id)
++    }
++
++    @Test
++    fun scenicMoonPlacesMoonAboveHorizonAtNight() {
++        val view = AtmosphereMath.computeCameraViewParams(
++            t = 23.4,
++            lat = 55.75,
++            doy = 225,
++            camEff = 263.0,
++            windDir = 48.0,
++            nowMs = 1_700_000_000_000L,
++            scenicMoon = true,
++            autoMode = false,
++        )
++        assertTrue("Scenic moon should remain visible above horizon", view.moon[1] > 0.1)
++    }
+ }
+-- 
+2.34.1
+
