@@ -22,15 +22,19 @@ import {
   stepShip,
 } from '../simulation/overlay';
 import { GLASS_FRAGMENT_SHADER, SCENE_FRAGMENT_SHADER, VERTEX_SHADER } from '../simulation/shaders';
-import type {
-  FpsStats,
-  FrameParams,
-  GullState,
-  LightModel,
-  SeaState,
-  ShipState,
-  SunsetPalette,
+import {
+  SHIP_CATALOG,
+  type FpsStats,
+  type FrameParams,
+  type GullState,
+  type LightModel,
+  type SeaState,
+  type ShipId,
+  type ShipRotationMode,
+  type ShipState,
+  type SunsetPalette,
 } from '../simulation/types';
+import { VingilotRenderer } from '../simulation/vingilotRenderer';
 
 interface SeaCanvasProps {
   seaState: SeaState;
@@ -113,15 +117,19 @@ export function SeaCanvas({
     let u1: Record<string, WebGLUniformLocation | null> = {};
     let u2: Record<string, WebGLUniformLocation | null> = {};
 
+    let shipRenderer: VingilotRenderer | null = null;
     let ready = false;
     let lost = false;
     let rafId = 0;
     let sw = 2;
     let sh = 2;
-    let qs = /Mobi|Android/i.test(navigator.userAgent) ? 0.65 : 0.85;
-    let cap = 30;
+    const isMobile = /Mobi|Android/i.test(navigator.userAgent);
+    let qs = isMobile ? 0.68 : 0.88;
+    let cap = 60;
     let bench = 0;
-    let ema = 33;
+    let ema = 16.6;
+    let smoothedDs = 1 / 60;
+    let smoothTimeSec = 0;
     let fr = 0;
     let lastF = 0;
     let lutT = -9999;
@@ -130,12 +138,13 @@ export function SeaCanvas({
     let lastOvCam: number | null = null;
     let lastTimeRev = timeRevRef.current;
     let lastQualityMode = stateRef.current.qualityMode;
+    let lastSelectedShipId = stateRef.current.selectedShipId;
+    let lastShipRotationMode = stateRef.current.shipRotationMode;
     let lastSpawnSeen = spawnRef.current;
     let simHours = stateRef.current.t;
     let flash = 0;
     let bolt = 0.5;
     const tilt = { x: 0, y: 0 };
-    const startMs = performance.now();
 
     const lutBuf = new Uint8Array(LW * LH * 4);
     const bk = {
@@ -149,25 +158,32 @@ export function SeaCanvas({
     let curParams: FrameParams | null = null;
     let lightModel: LightModel | null = null;
 
+    const pickShipId = (mode: ShipRotationMode, selectedId: ShipId): ShipId => {
+      if (mode === 'random_all') {
+        return SHIP_CATALOG[Math.floor(Math.random() * SHIP_CATALOG.length)].id;
+      }
+      return selectedId;
+    };
+
     const ovCanvas = document.createElement('canvas');
     const ovCtx = ovCanvas.getContext('2d');
     const birds: GullState[] = Array.from({ length: 6 }, () => createGull());
-    let ship: ShipState | null = stateRef.current.shipOn ? spawnShip(true, stateRef.current.fastShip) : null;
+    let ship: ShipState | null = stateRef.current.shipOn
+      ? spawnShip(
+          true,
+          stateRef.current.fastShip,
+          pickShipId(stateRef.current.shipRotationMode, stateRef.current.selectedShipId),
+          stateRef.current.wind,
+        )
+      : null;
     let nextAutoShipMs = performance.now() + 35_000;
     let ovClearedEmpty = false;
 
     const applyQuality = (qm: SeaState['qualityMode']) => {
-      cap = qm === 'eco' ? 20 : 30;
-      qs =
-        qm === 'max'
-          ? 1.0
-          : qm === 'eco'
-            ? 0.5
-            : /Mobi|Android/i.test(navigator.userAgent)
-              ? 0.65
-              : 0.85;
+      cap = qm === 'eco' ? 30 : 120;
+      qs = qm === 'max' ? 1.0 : qm === 'eco' ? 0.5 : isMobile ? 0.68 : 0.88;
       bench = qm === 'auto' ? 0 : 9;
-      ema = 1000 / cap;
+      ema = qm === 'eco' ? 33.3 : 16.6;
     };
 
     const resizeSceneBuffers = () => {
@@ -314,7 +330,7 @@ export function SeaCanvas({
         });
 
         u2 = {};
-        ['uScene', 'uOv', 'uRes', 'uSceneRes', 'uTime', 'uRain', 'uFog', 'uDrops'].forEach((n) => {
+        ['uScene', 'uOv', 'uShip', 'uRes', 'uSceneRes', 'uShipReflect', 'uTime', 'uRain', 'uFog', 'uDrops'].forEach((n) => {
           u2[n] = ctx.getUniformLocation(p2!, n);
         });
 
@@ -352,12 +368,15 @@ export function SeaCanvas({
           );
         }
 
+        shipRenderer = new VingilotRenderer(ctx);
+
         ctx.useProgram(p1);
         ctx.uniform1i(u1.uSky, 0);
         ctx.uniform1i(u1.uNrm, 3);
         ctx.useProgram(p2);
         ctx.uniform1i(u2.uScene, 1);
         ctx.uniform1i(u2.uOv, 2);
+        ctx.uniform1i(u2.uShip, 3);
 
         ready = true;
         setGlError(null);
@@ -376,11 +395,14 @@ export function SeaCanvas({
     const frame = (now: number) => {
       rafId = window.requestAnimationFrame(frame);
       if (!ready || lost || !gl || !p1 || !p2 || !fbo || !vbo) return;
-      if (now - lastF < 1000 / cap - 2) return;
-      const dtMs = lastF ? now - lastF : 33;
-      lastF = now;
-      const ds = Math.min(dtMs, 100) / 1000;
       const s = stateRef.current;
+      if (s.qualityMode === 'eco' && lastF && now - lastF < 31) return;
+      const dtMs = lastF ? now - lastF : 16.6;
+      lastF = now;
+      const rawDs = clamp(dtMs, 1, 100) / 1000;
+      smoothedDs = smoothedDs * 0.78 + rawDs * 0.22;
+      smoothTimeSec += smoothedDs;
+      const ds = smoothedDs;
 
       if (timeRevRef.current !== lastTimeRev) {
         lastTimeRev = timeRevRef.current;
@@ -417,15 +439,24 @@ export function SeaCanvas({
       }
       flash = Math.max(0, flash - dtMs / 180);
 
-      tilt.x += (tiltTargetRef.current.tx - tilt.x) * 0.06;
-      tilt.y += (tiltTargetRef.current.ty - tilt.y) * 0.06;
+      const tiltAlpha = 1 - Math.exp(-ds * 4.2);
+      tilt.x += (tiltTargetRef.current.tx - tilt.x) * tiltAlpha;
+      tilt.y += (tiltTargetRef.current.ty - tilt.y) * tiltAlpha;
 
       const p = curParams;
       if (!p) return;
 
       if (spawnRef.current !== lastSpawnSeen) {
         lastSpawnSeen = spawnRef.current;
-        ship = spawnShip(true, s.fastShip);
+        ship = spawnShip(true, s.fastShip, pickShipId(s.shipRotationMode, s.selectedShipId), s.wind);
+      }
+      if (s.selectedShipId !== lastSelectedShipId || s.shipRotationMode !== lastShipRotationMode) {
+        lastSelectedShipId = s.selectedShipId;
+        lastShipRotationMode = s.shipRotationMode;
+        if (s.shipRotationMode === 'single' && ship && ship.shipId !== s.selectedShipId) {
+          ship.shipId = s.selectedShipId;
+          ship.splashes = [];
+        }
       }
 
       if (lastOvCam === null) {
@@ -446,7 +477,7 @@ export function SeaCanvas({
         }
       }
 
-      const timeSec = (now - startMs) / 1000;
+      const timeSec = smoothTimeSec;
 
       if (ship) {
         ship.fast = s.fastShip;
@@ -456,7 +487,7 @@ export function SeaCanvas({
           nextAutoShipMs = now + 35_000 + Math.random() * 60_000;
         }
       } else if (s.shipOn && now > nextAutoShipMs) {
-        ship = spawnShip(false, s.fastShip);
+        ship = spawnShip(false, s.fastShip, pickShipId(s.shipRotationMode, s.selectedShipId), s.wind);
       }
 
       const effTx = s.gyroMode ? 0 : tilt.x;
@@ -494,6 +525,27 @@ export function SeaCanvas({
       }
 
       const workStart = performance.now();
+
+      // Pre-Pass: Render 3D Vingilot vessel & animated oars to ship FBO
+      const shipRes = shipRenderer
+        ? shipRenderer.render({
+            screenW: cv.width,
+            screenH: cv.height,
+            ship,
+            shipOn: s.shipOn,
+            shipQuality: s.shipQuality,
+            effectiveTiltX: effTx,
+            effectiveTiltY: effTy,
+            pit,
+            rollWave,
+            timeSec,
+            wind: s.wind,
+            fog: s.fog,
+            ambientColor: lightModel?.amb ?? [0.1, 0.1, 0.1],
+            params: p,
+          })
+        : { hasShip: false, shipTex: null, waterlineV: 0.5, reflectAlpha: 0 };
+
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -542,7 +594,7 @@ export function SeaCanvas({
       gl.uniform3fv(u1.uSunsetWaterGlint, p.sunsetPalette.waterGlint);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // Pass 2: Upscale, sharpen, composite native-DPI overlay & droplets
+      // Pass 2: Upscale, sharpen, composite 3D ship + water reflection + native-DPI overlay & droplets
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, cv.width, cv.height);
       gl.useProgram(p2);
@@ -550,10 +602,22 @@ export function SeaCanvas({
       gl.bindTexture(gl.TEXTURE_2D, fbTex);
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, ovTex);
+      if (shipRes.hasShip && shipRes.shipTex) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, shipRes.shipTex);
+      }
       gl.uniform1i(u2.uScene, 1);
       gl.uniform1i(u2.uOv, 2);
+      gl.uniform1i(u2.uShip, 3);
       gl.uniform2f(u2.uRes, cv.width, cv.height);
       gl.uniform2f(u2.uSceneRes, sw, sh);
+      gl.uniform4f(
+        u2.uShipReflect,
+        shipRes.waterlineV,
+        shipRes.reflectAlpha,
+        0.002 + s.wind * 0.0045,
+        shipRes.hasShip ? 1 : 0,
+      );
       gl.uniform1f(u2.uTime, timeSec);
       gl.uniform1f(u2.uRain, s.rain);
       gl.uniform1f(u2.uFog, s.fog);
@@ -564,13 +628,12 @@ export function SeaCanvas({
       ema = ema * 0.9 + Math.max(dtMs, workMs) * 0.1;
       fr++;
 
-      if (s.qualityMode === 'auto' && fr > 15 && ((bench < 4 && fr % 20 === 0) || fr % 300 === 0)) {
-        const budget = 1000 / cap;
-        if (ema > budget * 1.25 && qs > 0.38) {
-          qs = Math.max(0.36, qs - 0.08);
+      if (s.qualityMode === 'auto' && fr > 20 && ((bench < 4 && fr % 24 === 0) || fr % 240 === 0)) {
+        const budget = 18.0;
+        if (workMs > budget && qs > 0.42) {
+          qs = Math.max(0.4, qs - 0.07);
           resizeSceneBuffers();
           bench++;
-          ema = budget;
         } else if (bench < 4) {
           bench = 9;
         }
@@ -600,6 +663,7 @@ export function SeaCanvas({
       cv.removeEventListener('webglcontextlost', handleLost);
       cv.removeEventListener('webglcontextrestored', handleRestored);
       window.removeEventListener('resize', resizeCanvas);
+      shipRenderer?.dispose();
     };
   }, []);
 

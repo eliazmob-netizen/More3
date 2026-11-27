@@ -2,6 +2,45 @@ export type QualityMode = 'auto' | 'eco' | 'max';
 export type LighthouseMode = 'fixed' | 'slow' | 'fast';
 export type ColorProfile = 'vivid' | 'real';
 
+export type ShipId = 'vingilot_large' | 'vingilot_mini';
+export type ShipRotationMode = 'single' | 'random_all';
+export type ShipQuality = 'auto' | 'low' | 'good' | 'best';
+
+export interface ShipCatalogEntry {
+  id: ShipId;
+  title: string;
+  subtitle: string;
+  mastCount: number;
+  sailCount: number;
+  oarPairs: number;
+}
+
+export const SHIP_CATALOG: ShipCatalogEntry[] = [
+  {
+    id: 'vingilot_large',
+    title: 'Большой Вингилот',
+    subtitle: 'Трёхмачтовый лебедь · 7 пар вёсел',
+    mastCount: 3,
+    sailCount: 6,
+    oarPairs: 7,
+  },
+  {
+    id: 'vingilot_mini',
+    title: 'Малый Вингилот',
+    subtitle: 'Ладья под одним парусом · пара вёсел',
+    mastCount: 1,
+    sailCount: 1,
+    oarPairs: 1,
+  },
+];
+
+export const SHIP_QUALITY_SPECS: Record<ShipQuality, { textureMaxSize: number; fboScale: number }> = {
+  auto: { textureMaxSize: 512, fboScale: 0.72 },
+  low: { textureMaxSize: 256, fboScale: 0.45 },
+  good: { textureMaxSize: 512, fboScale: 0.75 },
+  best: { textureMaxSize: 1024, fboScale: 1.0 },
+};
+
 export type SunsetVariantId = 'golden' | 'coral' | 'crimson' | 'pastel' | 'violet';
 export type SunsetMode = 'auto' | 'random' | SunsetVariantId;
 
@@ -63,6 +102,9 @@ export interface SeaState {
   temperatureC: number | null;
   weatherCode: number;
   precipitationMm: number;
+  selectedShipId: ShipId;
+  shipRotationMode: ShipRotationMode;
+  shipQuality: ShipQuality;
 }
 
 export interface WeatherPreset {
@@ -151,15 +193,26 @@ export interface GullState {
   circ: number;
 }
 
+export interface OarSplash {
+  x: number;
+  z: number;
+  age: number;
+}
+
 export interface ShipState {
   x: number;
   z: number;
   psi: number;
+  shipId: ShipId;
   fast: boolean;
   bob: number;
   pitch: number;
   heel: number;
+  oarDeploy: number;
+  oarPhase: number;
   curve: number;
   wake: Array<{ x: number; z: number; age: number }>;
+  splashes: OarSplash[];
   wakeT: number;
+  splashCooldown: number;
 }

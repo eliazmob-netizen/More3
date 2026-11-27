@@ -14,16 +14,20 @@ import {
 } from 'lucide-react';
 import { formatHours } from '../simulation/atmosphere';
 import { SUNSET_VARIANT_ORDER, SUNSET_VARIANTS } from '../simulation/sunsets';
-import type {
-  ColorProfile,
-  FpsStats,
-  LighthouseMode,
-  QualityMode,
-  SeaState,
-  SunsetMode,
-  SunsetPalette,
-  WeatherPreset,
+import {
+  SHIP_CATALOG,
+  type ColorProfile,
+  type FpsStats,
+  type LighthouseMode,
+  type QualityMode,
+  type SeaState,
+  type ShipQuality,
+  type ShipRotationMode,
+  type SunsetMode,
+  type SunsetPalette,
+  type WeatherPreset,
 } from '../simulation/types';
+import { ShipPreviewThumb } from './ShipPreviewThumb';
 
 export const WEATHER_PRESETS: WeatherPreset[] = [
   { id: 'clear', label: 'Ясно', wind: 0.16, cloud: 0.12, cloudLow: 0.08, cloudMid: 0.12, cloudHigh: 0.15, rain: 0, fog: 0, storm: 0 },
@@ -130,7 +134,7 @@ export function ControlsDrawer({
   onCityQueryChange,
   onSearchCity,
 }: ControlsDrawerProps) {
-  const [activeTab, setActiveTab] = useState<'sunset' | 'weather' | 'scene'>('sunset');
+  const [activeTab, setActiveTab] = useState<'sunset' | 'weather' | 'ships' | 'scene'>('sunset');
 
   return (
     <>
@@ -185,11 +189,12 @@ export function ControlsDrawer({
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-1 border-b border-white/10 bg-black/20 p-1.5">
+          <div className="grid grid-cols-4 gap-1 border-b border-white/10 bg-black/20 p-1.5">
             {(
               [
-                ['sunset', 'Небо и закаты'],
+                ['sunset', 'Закаты'],
                 ['weather', 'Погода'],
+                ['ships', 'Корабли'],
                 ['scene', 'Сцена'],
               ] as const
             ).map(([id, label]) => (
@@ -197,7 +202,7 @@ export function ControlsDrawer({
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`rounded-lg py-1.5 text-xs font-medium transition whitespace-nowrap ${
+                className={`rounded-lg py-1.5 text-[11px] font-medium transition whitespace-nowrap ${
                   activeTab === id
                     ? 'bg-white/15 text-white'
                     : 'text-slate-300/80 hover:text-white'
@@ -493,6 +498,143 @@ export function ControlsDrawer({
                     onChange={(v) => onUpdateState({ autoMode: false, fog: v })}
                   />
                 </div>
+              </>
+            )}
+
+            {activeTab === 'ships' && (
+              <>
+                <div className="space-y-2">
+                  <span className="block text-xs font-medium text-slate-200">
+                    Выбор корабля
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    {SHIP_CATALOG.map((entry) => {
+                      const isSelected =
+                        seaState.shipRotationMode === 'single' &&
+                        seaState.selectedShipId === entry.id;
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateState({
+                              selectedShipId: entry.id,
+                              shipRotationMode: 'single',
+                              shipOn: true,
+                            })
+                          }
+                          className={`group flex flex-col overflow-hidden rounded-xl border p-1.5 text-left transition ${
+                            isSelected
+                              ? 'border-amber-400/80 bg-amber-500/15 text-white'
+                              : 'border-white/12 bg-white/5 text-slate-200 hover:bg-white/10'
+                          }`}
+                        >
+                          <ShipPreviewThumb
+                            shipId={entry.id}
+                            className="aspect-[16/9] w-full rounded-lg border border-white/10"
+                          />
+                          <span className="mt-1.5 truncate text-xs font-semibold">
+                            {entry.title}
+                          </span>
+                          <span className="truncate text-[10px] text-slate-300/80">
+                            {entry.subtitle}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 border-t border-white/10 pt-3">
+                  <button
+                    type="button"
+                    onClick={onCallShip}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/14 bg-white/8 px-3 py-2 text-xs font-medium text-white hover:bg-white/14 whitespace-nowrap"
+                  >
+                    <Anchor className="h-3.5 w-3.5 text-amber-400" />
+                    <span>Вызвать корабль</span>
+                  </button>
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={seaState.shipOn}
+                      onChange={(e) => onUpdateState({ shipOn: e.target.checked })}
+                      className="accent-amber-500"
+                    />
+                    <span>Корабль</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={seaState.fastShip}
+                      onChange={(e) => onUpdateState({ fastShip: e.target.checked })}
+                      className="accent-amber-500"
+                    />
+                    <span>Быстрый</span>
+                  </label>
+                </div>
+
+                <div className="space-y-1.5 border-t border-white/10 pt-3">
+                  <span className="block text-xs font-medium text-slate-200">
+                    Показ кораблей
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        ['single', 'Один'],
+                        ['random_all', 'Все подряд'],
+                      ] as [ShipRotationMode, string][]
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() =>
+                          onUpdateState({ shipRotationMode: mode, shipOn: true })
+                        }
+                        className={`rounded-lg py-1.5 text-xs font-medium transition whitespace-nowrap ${
+                          seaState.shipRotationMode === mode
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'border border-white/12 bg-white/6 text-slate-200 hover:bg-white/12'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-slate-200">
+                    Качество корабля
+                  </span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        ['auto', 'Авто'],
+                        ['low', 'Низкое'],
+                        ['good', 'Хорошее'],
+                        ['best', 'Лучшее'],
+                      ] as [ShipQuality, string][]
+                    ).map(([qId, label]) => (
+                      <button
+                        key={qId}
+                        type="button"
+                        onClick={() => onUpdateState({ shipQuality: qId })}
+                        className={`rounded-lg py-1.5 text-[11px] font-medium transition whitespace-nowrap ${
+                          seaState.shipQuality === qId
+                            ? 'bg-white/20 text-white'
+                            : 'border border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <p className="border-t border-white/10 pt-2.5 text-[11px] leading-snug text-slate-300/80">
+                  В штиль и при слабом ветре (&lt; 18%) вёсла выходят в уключины и гребут, а при свежем ветре убираются внутрь судна.
+                </p>
               </>
             )}
 

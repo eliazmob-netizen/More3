@@ -16,6 +16,10 @@ import com.example.simulation.LighthouseMode
 import com.example.simulation.QualityMode
 import com.example.simulation.SeaRenderer
 import com.example.simulation.SeaState
+import com.example.simulation.ShipCatalog
+import com.example.simulation.ShipId
+import com.example.simulation.ShipQuality
+import com.example.simulation.ShipRotationMode
 import com.example.simulation.SunsetMode
 import com.example.simulation.SunsetPalettes
 import com.example.simulation.TimePreset
@@ -107,6 +111,7 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
         onError = { err ->
             _uiState.update { it.copy(glError = err) }
         },
+        appContext = appContext,
     )
 
     private val orientationController = OrientationController(appContext) { yawG, pitG, roll, tiltTx, tiltTy ->
@@ -157,6 +162,9 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
                         lhOn = saved.lhOn,
                         lhMode = saved.lhMode,
                         shipOn = saved.shipOn,
+                        selectedShipId = saved.selectedShipId,
+                        shipRotationMode = saved.shipRotationMode,
+                        shipQuality = saved.shipQuality,
                         birdsOn = saved.birdsOn,
                         dropsOn = saved.dropsOn,
                         fastShip = saved.fastShip,
@@ -1042,6 +1050,46 @@ class SeaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onToggleFastShip(enabled: Boolean) {
         _uiState.update { it.copy(seaState = it.seaState.copy(fastShip = enabled)) }
+        pushStateToRenderer()
+        persistCurrentState(immediate = true)
+    }
+
+    fun onSelectShip(shipId: ShipId) {
+        _uiState.update {
+            it.copy(
+                seaState = it.seaState.copy(
+                    selectedShipId = shipId,
+                    shipRotationMode = ShipRotationMode.SINGLE,
+                    shipOn = true,
+                ),
+                statusMessage = ShipCatalog.entryFor(shipId).title,
+            )
+        }
+        pushStateToRenderer()
+        persistCurrentState(immediate = true)
+        renderer.requestSpawnShip(_uiState.value.seaState.fastShip)
+    }
+
+    fun onSelectShipRotationMode(mode: ShipRotationMode) {
+        _uiState.update {
+            it.copy(
+                seaState = it.seaState.copy(
+                    shipRotationMode = mode,
+                    shipOn = true,
+                ),
+            )
+        }
+        pushStateToRenderer()
+        persistCurrentState(immediate = true)
+        if (mode == ShipRotationMode.RANDOM_ALL) {
+            renderer.requestSpawnShip(_uiState.value.seaState.fastShip)
+        }
+    }
+
+    fun onSelectShipQuality(quality: ShipQuality) {
+        _uiState.update {
+            it.copy(seaState = it.seaState.copy(shipQuality = quality))
+        }
         pushStateToRenderer()
         persistCurrentState(immediate = true)
     }

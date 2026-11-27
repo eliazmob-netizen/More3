@@ -2,6 +2,7 @@ package com.example.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.Wallpaper
@@ -58,8 +60,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -74,6 +81,10 @@ import com.example.simulation.AtmosphereMath
 import com.example.simulation.ColorProfile
 import com.example.simulation.LighthouseMode
 import com.example.simulation.QualityMode
+import com.example.simulation.ShipCatalog
+import com.example.simulation.ShipId
+import com.example.simulation.ShipQuality
+import com.example.simulation.ShipRotationMode
 import com.example.simulation.SunsetMode
 import com.example.simulation.SunsetPalettes
 import com.example.simulation.TimePreset
@@ -87,6 +98,8 @@ import com.example.ui.theme.SeaFoamInk
 import com.example.ui.theme.SkyCyan
 import com.example.ui.theme.SunAmber
 import kotlin.math.roundToInt
+
+private enum class SettingsTab { MAIN, SHIPS }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -137,16 +150,20 @@ fun ControlsPanel(
     onCityQueryChanged: (String) -> Unit,
     onSearchCity: () -> Unit,
     onQualityChanged: (QualityMode) -> Unit,
+    onSelectShip: (ShipId) -> Unit = {},
+    onSelectShipRotationMode: (ShipRotationMode) -> Unit = {},
+    onSelectShipQuality: (ShipQuality) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val s = uiState.seaState
     val keyboardController = LocalSoftwareKeyboardController.current
+    var selectedTab by remember { mutableStateOf(SettingsTab.MAIN) }
 
     Surface(
         modifier = modifier
             .widthIn(max = 440.dp)
             .fillMaxWidth()
-            .heightIn(max = 540.dp)
+            .heightIn(max = 560.dp)
             .testTag("controls_panel"),
         shape = RoundedCornerShape(20.dp),
         color = GlassSurface,
@@ -154,11 +171,47 @@ fun ControlsPanel(
         tonalElevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SettingsTabButton(
+                    label = stringResource(R.string.tab_main),
+                    icon = Icons.Rounded.Tune,
+                    selected = selectedTab == SettingsTab.MAIN,
+                    onClick = { selectedTab = SettingsTab.MAIN },
+                    testTag = "tab_main",
+                    modifier = Modifier.weight(1f),
+                )
+                SettingsTabButton(
+                    label = stringResource(R.string.tab_ships),
+                    icon = Icons.Rounded.Sailing,
+                    selected = selectedTab == SettingsTab.SHIPS,
+                    onClick = { selectedTab = SettingsTab.SHIPS },
+                    testTag = "tab_ships",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+            if (selectedTab == SettingsTab.SHIPS) {
+                ShipsTabContent(
+                    uiState = uiState,
+                    onCallShip = onCallShip,
+                    onToggleShip = onToggleShip,
+                    onToggleFastShip = onToggleFastShip,
+                    onSelectShip = onSelectShip,
+                    onSelectShipRotationMode = onSelectShipRotationMode,
+                    onSelectShipQuality = onSelectShipQuality,
+                )
+            } else {
             // Top primary action chips
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -919,8 +972,208 @@ fun ControlsPanel(
                     modifier = Modifier.testTag("status_footer_text"),
                 )
             }
+            }
+            }
         }
     }
+}
+
+@Composable
+private fun SettingsTabButton(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) OceanBlue else ChipBackground,
+        border = BorderStroke(1.dp, if (selected) SkyCyan.copy(alpha = 0.7f) else GlassBorder),
+        modifier = modifier
+            .heightIn(min = 40.dp)
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) Color.White else SkyCyan,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) Color.White else SeaFoamInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ShipsTabContent(
+    uiState: SeaUiState,
+    onCallShip: () -> Unit,
+    onToggleShip: (Boolean) -> Unit,
+    onToggleFastShip: (Boolean) -> Unit,
+    onSelectShip: (ShipId) -> Unit,
+    onSelectShipRotationMode: (ShipRotationMode) -> Unit,
+    onSelectShipQuality: (ShipQuality) -> Unit,
+) {
+    val s = uiState.seaState
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ShipCatalog.ENTRIES.forEach { entry ->
+            val isSelected = s.shipRotationMode == ShipRotationMode.SINGLE && s.selectedShipId == entry.id
+            Surface(
+                onClick = { onSelectShip(entry.id) },
+                shape = RoundedCornerShape(14.dp),
+                color = if (isSelected) OceanBlue.copy(alpha = 0.28f) else ChipBackground,
+                border = BorderStroke(
+                    1.dp,
+                    if (isSelected) SkyCyan else GlassBorder,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("ship_card_${entry.id.id}"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ShipPreviewThumb(
+                        shipId = entry.id,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(74.dp)
+                            .clip(RoundedCornerShape(10.dp)),
+                    )
+                    Text(
+                        text = entry.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SeaFoamInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = entry.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SeaFoamInk.copy(alpha = 0.72f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        ActionPillChip(
+            label = stringResource(R.string.action_call_ship),
+            icon = Icons.Rounded.Sailing,
+            selected = false,
+            onClick = onCallShip,
+            testTag = "ships_call_ship_button",
+        )
+        ToggleChip(
+            label = stringResource(R.string.toggle_ship),
+            icon = Icons.Rounded.Sailing,
+            checked = s.shipOn,
+            onCheckedChange = onToggleShip,
+            testTag = "ships_toggle_ship",
+        )
+        ToggleChip(
+            label = stringResource(R.string.toggle_fast_ship),
+            checked = s.fastShip,
+            onCheckedChange = onToggleFastShip,
+            testTag = "ships_toggle_fast_ship",
+        )
+    }
+
+    HorizontalDivider(color = GlassBorder)
+
+    Text(
+        text = stringResource(R.string.ships_show_mode_title),
+        style = MaterialTheme.typography.labelMedium,
+        color = SeaFoamInk.copy(alpha = 0.85f),
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        PresetChip(
+            label = stringResource(R.string.ship_mode_single),
+            selected = s.shipRotationMode == ShipRotationMode.SINGLE,
+            onClick = { onSelectShipRotationMode(ShipRotationMode.SINGLE) },
+            testTag = "ship_mode_single",
+        )
+        PresetChip(
+            label = stringResource(R.string.ship_mode_random),
+            selected = s.shipRotationMode == ShipRotationMode.RANDOM_ALL,
+            onClick = { onSelectShipRotationMode(ShipRotationMode.RANDOM_ALL) },
+            testTag = "ship_mode_random",
+        )
+    }
+
+    Text(
+        text = stringResource(R.string.ships_quality_title),
+        style = MaterialTheme.typography.labelMedium,
+        color = SeaFoamInk.copy(alpha = 0.85f),
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        PresetChip(
+            label = stringResource(R.string.ship_quality_auto),
+            selected = s.shipQuality == ShipQuality.AUTO,
+            onClick = { onSelectShipQuality(ShipQuality.AUTO) },
+            testTag = "ship_quality_auto",
+        )
+        PresetChip(
+            label = stringResource(R.string.ship_quality_low),
+            selected = s.shipQuality == ShipQuality.LOW,
+            onClick = { onSelectShipQuality(ShipQuality.LOW) },
+            testTag = "ship_quality_low",
+        )
+        PresetChip(
+            label = stringResource(R.string.ship_quality_good),
+            selected = s.shipQuality == ShipQuality.GOOD,
+            onClick = { onSelectShipQuality(ShipQuality.GOOD) },
+            testTag = "ship_quality_good",
+        )
+        PresetChip(
+            label = stringResource(R.string.ship_quality_best),
+            selected = s.shipQuality == ShipQuality.BEST,
+            onClick = { onSelectShipQuality(ShipQuality.BEST) },
+            testTag = "ship_quality_best",
+        )
+    }
+
+    Text(
+        text = stringResource(R.string.ship_oars_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = SeaFoamInk.copy(alpha = 0.72f),
+        modifier = Modifier.padding(top = 2.dp),
+    )
 }
 
 @Composable

@@ -4,9 +4,59 @@ import kotlin.math.max
 import kotlin.math.pow
 
 enum class QualityMode(val scale: Float, val targetFps: Int) {
-    AUTO(0.6f, 45),
-    ECO(0.5f, 24),
+    AUTO(0.68f, 60),
+    ECO(0.50f, 30),
     MAX(1.0f, 60),
+}
+
+enum class ShipId(val id: String) {
+    VINGILOT_LARGE("vingilot_large"),
+    VINGILOT_MINI("vingilot_mini"),
+}
+
+enum class ShipRotationMode {
+    SINGLE,
+    RANDOM_ALL,
+}
+
+enum class ShipQuality(val textureMaxSize: Int, val fboScale: Float) {
+    AUTO(512, 0.72f),
+    LOW(256, 0.45f),
+    GOOD(512, 0.75f),
+    BEST(1024, 1.0f),
+}
+
+data class ShipCatalogEntry(
+    val id: ShipId,
+    val title: String,
+    val subtitle: String,
+    val mastCount: Int,
+    val sailCount: Int,
+    val oarPairs: Int,
+)
+
+object ShipCatalog {
+    val ENTRIES: List<ShipCatalogEntry> = listOf(
+        ShipCatalogEntry(
+            id = ShipId.VINGILOT_LARGE,
+            title = "Большой Вингилот",
+            subtitle = "Трёхмачтовый лебедь · 7 пар вёсел",
+            mastCount = 3,
+            sailCount = 6,
+            oarPairs = 7,
+        ),
+        ShipCatalogEntry(
+            id = ShipId.VINGILOT_MINI,
+            title = "Малый Вингилот",
+            subtitle = "Ладья под одним парусом · пара вёсел",
+            mastCount = 1,
+            sailCount = 1,
+            oarPairs = 1,
+        ),
+    )
+
+    fun entryFor(id: ShipId): ShipCatalogEntry =
+        ENTRIES.firstOrNull { it.id == id } ?: ENTRIES.first()
 }
 
 enum class ColorProfile {
@@ -85,6 +135,9 @@ data class SeaState(
     val lhOn: Boolean = true,
     val lhMode: LighthouseMode = LighthouseMode.FAST,
     val shipOn: Boolean = true,
+    val selectedShipId: ShipId = ShipId.VINGILOT_LARGE,
+    val shipRotationMode: ShipRotationMode = ShipRotationMode.SINGLE,
+    val shipQuality: ShipQuality = ShipQuality.AUTO,
     val birdsOn: Boolean = true,
     val dropsOn: Boolean = true,
     val fastShip: Boolean = false,

@@ -1,10 +1,12 @@
 package com.example.simulation
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.os.SystemClock
+import com.example.threed.ShipGlRenderer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -22,6 +24,7 @@ import kotlin.random.Random
 class SeaRenderer(
     private val onTelemetry: (fpsStats: FpsStats, solarElDeg: Double, currentHours: Double) -> Unit,
     private val onError: (String?) -> Unit,
+    private val appContext: Context? = null,
 ) : GLSurfaceView.Renderer {
 
     data class RenderConfig(
@@ -83,10 +86,14 @@ class SeaRenderer(
     private var ovClearedEmpty = false
 
     private var lastFrameStartMs = 0L
+    private var lastFrameNs = 0L
+    private var smoothTimeSec = 0.0
+    private var smoothedDs = 1.0 / 60.0
     private var lutUpdatedMs = -9000L
     private var statusUpdatedMs = -9000L
     private var lastCamEff = -999.0
     private var lastOvCam: Double? = null
+    private var lastSelectedShipId: ShipId? = null
 
     private var simHours = 12.0
     private var flash = 0.0
@@ -111,6 +118,7 @@ class SeaRenderer(
     private var nextAutoShipMs = 0L
     private val overlayRenderer = OverlayCanvasRenderer()
     private val weatherHudRenderer = WeatherHudRenderer()
+    private val shipGlRenderer = ShipGlRenderer(appContext)
 
     fun updateConfig(state: SeaState, timeRevision: Long, qualityRevision: Long) {
         config = RenderConfig(state, timeRevision, qualityRevision)
@@ -176,8 +184,11 @@ class SeaRenderer(
             ).forEach { name -> u1[name] = GLES20.glGetUniformLocation(p1, name) }
 
             u2.clear()
-            listOf("uScene", "uOv", "uHud", "uRes", "uSceneRes", "uHudRect", "uTime", "uRain", "uFog", "uDrops")
-                .forEach { name -> u2[name] = GLES20.glGetUniformLocation(p2, name) }
+            listOf(
+                "uScene", "uOv", "uShip", "uHud",
+                "uRes", "uSceneRes", "uHudRect", "uShipReflect",
+                "uTime", "uRain", "uFog", "uDrops",
+            ).forEach { name -> u2[name] = GLES20.glGetUniformLocation(p2, name) }
 
             val texs = IntArray(5)
             GLES20.glGenTextures(5, texs, 0)
@@ -240,7 +251,10 @@ class SeaRenderer(
             GLES20.glUseProgram(p2)
             GLES20.glUniform1i(u2.getValue("uScene"), 1)
             GLES20.glUniform1i(u2.getValue("uOv"), 2)
+            GLES20.glUniform1i(u2.getValue("uShip"), 3)
             GLES20.glUniform1i(u2.getValue("uHud"), 4)
+
+            shipGlRenderer.initGl()
 
             ready = true
             ovClearedEmpty = false
@@ -250,6 +264,9 @@ class SeaRenderer(
             bkRow = AtmosphereMath.LH
             dirtyLut.set(true)
             lastFrameStartMs = SystemClock.uptimeMillis()
+            lastFrameNs = System.nanoTime()
+            smoothTimeSec = 0.0
+            smoothedDs = 1.0 / cap
             nextAutoShipMs = lastFrameStartMs + 6000L
             simHours = AtmosphereMath.hoursNow(this.config.state.utcOffsetSeconds)
             updateSceneParams(lastFrameStartMs, fullBake = true)
@@ -284,23 +301,17 @@ class SeaRenderer(
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
+    private fun pickNextShipId(s: SeaState): ShipId {
+        if (s.shipRotationMode == ShipRotationMode.SINGLE) return s.selectedShipId
+        val entries = ShipId.entries
+        if (entries.size <= 1) return entries.first()
+        val curId = ship?.shipId
+        val pool = if (curId != null) entries.filter { it != curId } else entries
+        return pool[Random.nextInt(pool.size)]
+    }
+
     override fun onDrawFrame(gl: GL10?) {
         if (!ready) return
-
-        val budgetMs = 1000.0 / cap
-        val nowBeforeSleep = SystemClock.uptimeMillis()
-        val elapsedSinceLast = nowBeforeSleep - lastFrameStartMs
-        if (elapsedSinceLast in 0 until (budgetMs.toLong() - 2L)) {
-            try {
-                Thread.sleep((budgetMs.toLong() - 2L - elapsedSinceLast).coerceAtLeast(1L))
-            } catch (_: InterruptedException) {
-            }
-        }
-
-        val now = SystemClock.uptimeMillis()
-        val dtMs = if (lastFrameStartMs == 0L) 33L else (now - lastFrameStartMs).coerceAtLeast(1L)
-        lastFrameStartMs = now
-        val ds = min(dtMs, 100L) / 1000.0
 
         val cfg = config
         if (cfg.timeRevision != lastTimeRevision) {
@@ -316,6 +327,33 @@ class SeaRenderer(
             ema = 1000.0 / cap
             resizeSceneBuffers()
         }
+
+        val budgetMs = 1000.0 / cap
+        if (cfg.state.qualityMode == QualityMode.ECO) {
+            val nowBeforeSleep = SystemClock.uptimeMillis()
+            val elapsedSinceLast = nowBeforeSleep - lastFrameStartMs
+            if (elapsedSinceLast in 0 until (budgetMs.toLong() - 2L)) {
+                try {
+                    Thread.sleep((budgetMs.toLong() - 2L - elapsedSinceLast).coerceAtLeast(1L))
+                } catch (_: InterruptedException) {
+                }
+            }
+        }
+
+        val now = SystemClock.uptimeMillis()
+        lastFrameStartMs = now
+        val nowNs = System.nanoTime()
+        val rawDs = if (lastFrameNs == 0L) (1.0 / cap) else (nowNs - lastFrameNs) / 1_000_000_000.0
+        lastFrameNs = nowNs
+        val dtMs = (rawDs * 1000.0).coerceIn(1.0, 120.0)
+        if (rawDs > 0.12) {
+            smoothedDs = (1.0 / cap).coerceIn(0.008, 0.034)
+        } else {
+            val clampedDs = rawDs.coerceIn(0.004, 0.05)
+            smoothedDs = smoothedDs * 0.85 + clampedDs * 0.15
+        }
+        val ds = smoothedDs
+        smoothTimeSec += ds
 
         val s = cfg.state
         if (s.fastDay) {
@@ -354,8 +392,16 @@ class SeaRenderer(
         val safePitD = if (pitD.isFinite()) pitD else 0.0
         val pit = AtmosphereMath.clamp(safePitG + safePitD, -35.0, 35.0) * AtmosphereMath.D
 
+        if (s.shipRotationMode == ShipRotationMode.SINGLE &&
+            lastSelectedShipId != null &&
+            s.selectedShipId != lastSelectedShipId
+        ) {
+            ship?.let { it.shipId = s.selectedShipId }
+        }
+        lastSelectedShipId = s.selectedShipId
+
         if (pendingSpawnNearShip.compareAndSet(true, false)) {
-            ship = ShipState.spawn(near = true, fast = s.fastShip)
+            ship = ShipState.spawn(near = true, fast = s.fastShip, shipId = pickNextShipId(s), wind = s.wind)
         }
 
         val prevOvCam = lastOvCam
@@ -378,7 +424,7 @@ class SeaRenderer(
             }
         }
 
-        val timeSecD = now / 1000.0
+        val timeSecD = smoothTimeSec
         val timeSec = timeSecD.toFloat()
 
         val currentShip = ship
@@ -390,7 +436,7 @@ class SeaRenderer(
                 nextAutoShipMs = now + 40_000L + Random.nextLong(80_000L)
             }
         } else if (s.shipOn && now > nextAutoShipMs) {
-            ship = ShipState.spawn(near = false, fast = s.fastShip)
+            ship = ShipState.spawn(near = false, fast = s.fastShip, shipId = pickNextShipId(s), wind = s.wind)
         }
 
         val effectiveTiltX = if (s.gyroMode) 0.0 else tiltX
@@ -439,6 +485,38 @@ class SeaRenderer(
 
         val workStartNs = System.nanoTime()
 
+        val liveView = AtmosphereMath.computeCameraViewParams(
+            t = simHours,
+            lat = s.lat,
+            doy = AtmosphereMath.doyNow(),
+            camEff = camEff,
+            windDir = s.windDir,
+            nowMs = System.currentTimeMillis(),
+            scenicMoon = s.scenicMoon,
+            autoMode = s.autoMode,
+        )
+
+        val shipRes = shipGlRenderer.render(
+            screenW = cvWidth,
+            screenH = cvHeight,
+            ship = ship,
+            shipOn = s.shipOn,
+            shipQuality = s.shipQuality,
+            effectiveTiltX = effectiveTiltX,
+            effectiveTiltY = effectiveTiltY,
+            pit = pit,
+            rollWave = rollWave,
+            timeSec = timeSec,
+            wind = s.wind,
+            fog = s.fog,
+            sunDir = liveView.sun,
+            sunColor = p.sunL,
+            moonDir = liveView.moon,
+            moonL = p.moonL,
+            ambientColor = p.amb,
+            params = p,
+        )
+
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
         GLES20.glEnableVertexAttribArray(0)
         GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, 0)
@@ -452,17 +530,6 @@ class SeaRenderer(
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, nrmTex)
-
-        val liveView = AtmosphereMath.computeCameraViewParams(
-            t = simHours,
-            lat = s.lat,
-            doy = AtmosphereMath.doyNow(),
-            camEff = camEff,
-            windDir = s.windDir,
-            nowMs = System.currentTimeMillis(),
-            scenicMoon = s.scenicMoon,
-            autoMode = s.autoMode,
-        )
 
         val spPal = p.sunsetPalette
         GLES20.glUniform2f(u1.getValue("uRes"), sw.toFloat(), sh.toFloat())
@@ -510,7 +577,7 @@ class SeaRenderer(
         GLES20.glUniform3f(u1.getValue("uSunsetWaterGlint"), spPal.waterGlint[0].toFloat(), spPal.waterGlint[1].toFloat(), spPal.waterGlint[2].toFloat())
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3)
 
-        // Pass 2: Bicubic upscale, sharpen, crisp ship/gulls overlay, glass droplets, crisp weather HUD, dither
+        // Pass 2: Bicubic upscale, sharpen, 3D ship + water reflection, crisp overlay, glass droplets, weather HUD, dither
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, cvWidth, cvHeight)
         GLES20.glUseProgram(p2)
@@ -520,6 +587,16 @@ class SeaRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ovTex)
         GLES20.glUniform1i(u2.getValue("uOv"), 2)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, shipRes.shipTex)
+        GLES20.glUniform1i(u2.getValue("uShip"), 3)
+        GLES20.glUniform4f(
+            u2.getValue("uShipReflect"),
+            shipRes.waterlineV,
+            shipRes.reflectAlpha,
+            (0.0025f + 0.011f * s.wind.toFloat()).coerceIn(0.0025f, 0.014f),
+            if (shipRes.hasShip) 1f else 0f,
+        )
         GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, hudTex)
         GLES20.glUniform1i(u2.getValue("uHud"), 4)

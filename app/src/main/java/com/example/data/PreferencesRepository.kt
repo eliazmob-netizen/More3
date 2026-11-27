@@ -11,6 +11,9 @@ import com.example.simulation.ColorProfile
 import com.example.simulation.LighthouseMode
 import com.example.simulation.QualityMode
 import com.example.simulation.SeaState
+import com.example.simulation.ShipId
+import com.example.simulation.ShipQuality
+import com.example.simulation.ShipRotationMode
 import com.example.simulation.SunsetMode
 import com.example.simulation.SunsetVariantId
 import com.example.simulation.WallpaperScrollMode
@@ -42,6 +45,9 @@ data class SavedPreferences(
     val lhOn: Boolean = true,
     val lhMode: LighthouseMode = LighthouseMode.FAST,
     val shipOn: Boolean = true,
+    val selectedShipId: ShipId = ShipId.VINGILOT_LARGE,
+    val shipRotationMode: ShipRotationMode = ShipRotationMode.SINGLE,
+    val shipQuality: ShipQuality = ShipQuality.AUTO,
     val birdsOn: Boolean = true,
     val dropsOn: Boolean = true,
     val fastShip: Boolean = false,
@@ -87,6 +93,9 @@ class PreferencesRepository(private val context: Context) {
         val LH_ON = booleanPreferencesKey("sea_lh_on")
         val LH_MODE = stringPreferencesKey("sea_lh_mode")
         val SHIP_ON = booleanPreferencesKey("sea_ship_on")
+        val SELECTED_SHIP_ID = stringPreferencesKey("sea_selected_ship_id")
+        val SHIP_ROTATION_MODE = stringPreferencesKey("sea_ship_rotation_mode")
+        val SHIP_QUALITY = stringPreferencesKey("sea_ship_quality")
         val BIRDS_ON = booleanPreferencesKey("sea_birds_on")
         val DROPS_ON = booleanPreferencesKey("sea_drops_on")
         val FAST_SHIP = booleanPreferencesKey("sea_fast_ship")
@@ -127,6 +136,15 @@ class PreferencesRepository(private val context: Context) {
         val activeSunsetId = prefs[Keys.ACTIVE_SUNSET_ID]?.let { name ->
             SunsetVariantId.entries.firstOrNull { it.name == name }
         } ?: SunsetVariantId.CORAL
+        val selectedShipId = prefs[Keys.SELECTED_SHIP_ID]?.let { name ->
+            ShipId.entries.firstOrNull { it.name == name || it.id == name }
+        } ?: ShipId.VINGILOT_LARGE
+        val shipRotationMode = prefs[Keys.SHIP_ROTATION_MODE]?.let { name ->
+            ShipRotationMode.entries.firstOrNull { it.name == name }
+        } ?: ShipRotationMode.SINGLE
+        val shipQuality = prefs[Keys.SHIP_QUALITY]?.let { name ->
+            ShipQuality.entries.firstOrNull { it.name == name }
+        } ?: ShipQuality.AUTO
         SavedPreferences(
             autoMode = prefs[Keys.AUTO_MODE] ?: false,
             lat = prefs[Keys.LAT] ?: 55.75,
@@ -150,6 +168,9 @@ class PreferencesRepository(private val context: Context) {
             lhOn = prefs[Keys.LH_ON] ?: true,
             lhMode = lhMode,
             shipOn = prefs[Keys.SHIP_ON] ?: true,
+            selectedShipId = selectedShipId,
+            shipRotationMode = shipRotationMode,
+            shipQuality = shipQuality,
             birdsOn = prefs[Keys.BIRDS_ON] ?: true,
             dropsOn = prefs[Keys.DROPS_ON] ?: true,
             fastShip = prefs[Keys.FAST_SHIP] ?: false,
@@ -215,6 +236,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.LH_ON] = state.lhOn
             prefs[Keys.LH_MODE] = state.lhMode.name
             prefs[Keys.SHIP_ON] = state.shipOn
+            prefs[Keys.SELECTED_SHIP_ID] = state.selectedShipId.name
+            prefs[Keys.SHIP_ROTATION_MODE] = state.shipRotationMode.name
+            prefs[Keys.SHIP_QUALITY] = state.shipQuality.name
             prefs[Keys.BIRDS_ON] = state.birdsOn
             prefs[Keys.DROPS_ON] = state.dropsOn
             prefs[Keys.FAST_SHIP] = state.fastShip

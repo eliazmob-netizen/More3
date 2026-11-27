@@ -78,6 +78,7 @@ class SeaWallpaperService : WallpaperService() {
         private val renderer = SeaRenderer(
             onTelemetry = { _, _, _ -> },
             onError = { _ -> },
+            appContext = applicationContext,
         )
 
         private val orientationController = OrientationController(applicationContext) { yawG, pitG, roll, tiltTx, tiltTy ->
@@ -179,6 +180,9 @@ class SeaWallpaperService : WallpaperService() {
                     lhOn = saved.lhOn,
                     lhMode = saved.lhMode,
                     shipOn = saved.shipOn,
+                    selectedShipId = saved.selectedShipId,
+                    shipRotationMode = saved.shipRotationMode,
+                    shipQuality = saved.shipQuality,
                     birdsOn = saved.birdsOn,
                     dropsOn = saved.dropsOn,
                     fastShip = saved.fastShip,
@@ -225,6 +229,9 @@ class SeaWallpaperService : WallpaperService() {
                     lhOn = saved.lhOn,
                     lhMode = saved.lhMode,
                     shipOn = saved.shipOn,
+                    selectedShipId = saved.selectedShipId,
+                    shipRotationMode = saved.shipRotationMode,
+                    shipQuality = saved.shipQuality,
                     birdsOn = saved.birdsOn,
                     dropsOn = saved.dropsOn,
                     fastShip = saved.fastShip,
@@ -632,6 +639,7 @@ private class WallpaperGlThread(
             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
                 throw IllegalStateException("eglMakeCurrent failed")
             }
+            EGL14.eglSwapInterval(eglDisplay, 1)
 
             GLES20.glClearColor(0.024f, 0.063f, 0.110f, 1.0f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)

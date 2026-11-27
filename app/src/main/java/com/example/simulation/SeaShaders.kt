@@ -582,9 +582,9 @@ precision highp float;
 precision mediump float;
 #endif
 
-uniform sampler2D uScene,uOv,uHud;
+uniform sampler2D uScene,uOv,uShip,uHud;
 uniform vec2 uRes,uSceneRes;
-uniform vec4 uHudRect;
+uniform vec4 uHudRect,uShipReflect;
 uniform float uTime,uRain,uFog,uDrops;
 
 float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
@@ -694,6 +694,19 @@ void main(){
   vec2 suv=clamp(uv+off,0.001,0.999);
   vec3 c=bicubic(suv);
   c+=(c-texture2D(uScene,suv).rgb)*0.55;
+  if(uShipReflect.w>0.5){
+    float wl=uShipReflect.x;
+    if(suv.y<wl){
+      float dy=wl-suv.y;
+      float ripple=uShipReflect.z*(sin(suv.y*135.0+uTime*3.6)+0.55*cos(suv.x*70.0-uTime*2.3));
+      vec2 ruv=vec2(clamp(suv.x+ripple,0.001,0.999),clamp(wl+dy*(0.94+0.12*sin(suv.y*45.0+uTime*2.1)),0.001,0.999));
+      vec4 rCol=texture2D(uShip,ruv);
+      float atten=exp(-dy*11.5)*uShipReflect.y;
+      c=mix(c,rCol.rgb*0.88,rCol.a*atten);
+    }
+    vec4 shipCol=texture2D(uShip,suv);
+    c=c*(1.0-shipCol.a)+clamp(shipCol.rgb,0.0,shipCol.a);
+  }
   {
     vec4 ov=texture2D(uOv,vec2(suv.x,1.0-suv.y));
     c=c*(1.0-ov.a)+clamp(ov.rgb,0.0,ov.a);

@@ -30,6 +30,29 @@ import {
   searchOpenMeteoCity,
 } from './simulation/weatherApi';
 
+function loadShipPrefs(): Pick<SeaState, 'selectedShipId' | 'shipRotationMode' | 'shipQuality'> {
+  try {
+    const raw = localStorage.getItem('more3_ship_prefs');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<Pick<SeaState, 'selectedShipId' | 'shipRotationMode' | 'shipQuality'>>;
+      const selectedShipId = parsed.selectedShipId === 'vingilot_mini' ? 'vingilot_mini' : 'vingilot_large';
+      const shipRotationMode = parsed.shipRotationMode === 'random_all' ? 'random_all' : 'single';
+      const shipQuality =
+        parsed.shipQuality === 'low' || parsed.shipQuality === 'good' || parsed.shipQuality === 'best'
+          ? parsed.shipQuality
+          : 'auto';
+      return { selectedShipId, shipRotationMode, shipQuality };
+    }
+  } catch {
+    // ignore storage failures
+  }
+  return {
+    selectedShipId: 'vingilot_large',
+    shipRotationMode: 'single',
+    shipQuality: 'auto',
+  };
+}
+
 function createInitialSeaState(): SeaState {
   const lat = 55.75;
   const lon = 37.62;
@@ -38,6 +61,7 @@ function createInitialSeaState(): SeaState {
   const sunsetHour = findSunsetLighthouseHour(lat, doy, cam);
   const initialRandomId = pickRandomSunset();
   const palette = SUNSET_VARIANTS[initialRandomId];
+  const shipPrefs = loadShipPrefs();
 
   return {
     t: sunsetHour,
@@ -78,6 +102,7 @@ function createInitialSeaState(): SeaState {
     temperatureC: null,
     weatherCode: -1,
     precipitationMm: 0,
+    ...shipPrefs,
   };
 }
 
@@ -117,6 +142,21 @@ export default function App() {
   }, []);
 
   useEffect(() => () => stopAutoWeather(), [stopAutoWeather]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'more3_ship_prefs',
+        JSON.stringify({
+          selectedShipId: seaState.selectedShipId,
+          shipRotationMode: seaState.shipRotationMode,
+          shipQuality: seaState.shipQuality,
+        }),
+      );
+    } catch {
+      // ignore storage failures
+    }
+  }, [seaState.selectedShipId, seaState.shipRotationMode, seaState.shipQuality]);
 
   const applyLiveWeather = useCallback(async (lat: number, lon: number, cityOverride?: string) => {
     try {

@@ -198,19 +198,26 @@ class GullState(
 
 class WakePoint(var x: Double, var z: Double, var age: Double)
 
+class OarSplash(var x: Double, var z: Double, var age: Double)
+
 class ShipState(
     var x: Double,
     var z: Double,
     var psi: Double,
+    var shipId: ShipId = ShipId.VINGILOT_LARGE,
     var v: Double = 3.6,
     var fast: Boolean = false,
     var t: Double = 0.0,
     var bob: Double = 0.0,
     var pitch: Double = 0.0,
     var heel: Double = 0.0,
+    var oarDeploy: Double = 0.0,
+    var oarPhase: Double = 0.0,
     var curve: Double = 0.015,
     val wake: MutableList<WakePoint> = mutableListOf(),
+    val splashes: MutableList<OarSplash> = mutableListOf(),
     var wakeT: Double = 0.0,
+    var splashCooldown: Double = 0.0,
 ) {
     fun rotWorld(d: Double) {
         val c = cos(d)
@@ -226,6 +233,12 @@ class ShipState(
             w.x = wx
             w.z = wz
         }
+        for (sp in splashes) {
+            val sx = sp.x * c - sp.z * s
+            val sz = sp.x * s + sp.z * c
+            sp.x = sx
+            sp.z = sz
+        }
     }
 
     fun step(
@@ -236,7 +249,45 @@ class ShipState(
         camEff: Double = 259.0,
     ) {
         t += dt
-        val speed = if (fast) 12.5 else 3.6
+
+        // Nautical rule: under light wind or calm (< 18%), deploy oars & row; under steady wind, unship & stow inboard.
+        val calmWind = wind < 0.18
+        val targetDeploy = if (calmWind) 1.0 else 0.0
+        oarDeploy += (targetDeploy - oarDeploy) * min(1.0, dt * 1.35)
+
+        if (oarDeploy > 0.04) {
+            val strokeSpeed = (if (fast) 4.2 else 2.25) * (0.65 + 0.35 * oarDeploy)
+            val prevSin = sin(oarPhase)
+            oarPhase = (oarPhase + strokeSpeed * dt) % (2.0 * PI)
+            val curSin = sin(oarPhase)
+            if (splashCooldown > 0.0) splashCooldown -= dt
+            if (calmWind && oarDeploy > 0.72 && prevSin <= 0.72 && curSin > 0.72 && splashCooldown <= 0.0) {
+                splashCooldown = 0.65
+                val sinP = sin(psi)
+                val cosP = cos(psi)
+                val pairCount = if (shipId == ShipId.VINGILOT_LARGE) 3 else 1
+                for (pIdx in 0 until pairCount) {
+                    val along = if (pairCount == 1) 0.5 else (-3.0 + pIdx * 3.0)
+                    val lat = if (shipId == ShipId.VINGILOT_LARGE) 5.2 else 4.2
+                    for (side in intArrayOf(-1, 1)) {
+                        splashes.add(
+                            OarSplash(
+                                x = x + sinP * along + cosP * (side * lat),
+                                z = z + cosP * along - sinP * (side * lat),
+                                age = 0.0,
+                            ),
+                        )
+                    }
+                }
+                while (splashes.size > 28) splashes.removeAt(0)
+            }
+        }
+
+        val sailSpeed = if (fast) 12.5 else 3.6
+        val rowSpeed = if (fast) 9.5 else 2.45
+        val windBlend = AtmosphereMath.clamp((wind - 0.08) / 0.14, 0.0, 1.0)
+        val speed = sailSpeed * windBlend + rowSpeed * (1.0 - windBlend) * (0.4 + 0.6 * oarDeploy)
+
         val wander = sin(nowSec * 0.14) * 0.016
         psi = wrapRad(psi + (curve + wander) * dt)
 
@@ -253,7 +304,7 @@ class ShipState(
         val targetBob = hCenter * 0.90
         val targetPitch = AtmosphereMath.clamp(atan2(hBow - hStern, 15.0) * 1.2, -0.20, 0.20)
         val waveRoll = AtmosphereMath.clamp(atan2(hPort - hStbd, 5.2) * 0.9, -0.18, 0.18)
-        val targetHeel = 0.04 + wind * 0.11 + waveRoll
+        val targetHeel = (0.04 + wind * 0.11) * windBlend + waveRoll
 
         val smooth = min(1.0, dt * 4.5)
         bob += (targetBob - bob) * smooth
@@ -266,25 +317,34 @@ class ShipState(
         wakeT += dt
         if (wakeT > (if (fast) 0.08 else 0.16)) {
             wakeT = 0.0
-            wake.add(WakePoint(x - sinP * 8.6, z - cosP * 8.6, 0.0))
+            val sternOff = if (shipId == ShipId.VINGILOT_LARGE) 7.8 else 5.4
+            wake.add(WakePoint(x - sinP * sternOff, z - cosP * sternOff, 0.0))
             if (wake.size > 44) wake.removeAt(0)
         }
         for (w in wake) w.age += dt
+        val spIt = splashes.iterator()
+        while (spIt.hasNext()) {
+            val sp = spIt.next()
+            sp.age += dt
+            if (sp.age > 2.4) spIt.remove()
+        }
     }
 
     companion object {
-        fun spawn(near: Boolean, fast: Boolean): ShipState {
+        fun spawn(near: Boolean, fast: Boolean, shipId: ShipId = ShipId.VINGILOT_LARGE, wind: Double = 0.22): ShipState {
             val dir = if (near) 1.0 else if (Random.nextDouble() < 0.5) -1.0 else 1.0
-            val x0 = if (near) -64.0 else -dir * (180.0 + Random.nextDouble() * 80.0)
-            val z0 = if (near) 102.0 else 220.0 + Random.nextDouble() * 100.0
-            val xt = if (near) 56.0 else dir * (40.0 + Random.nextDouble() * 65.0)
-            val zt = if (near) 54.0 else 74.0 + Random.nextDouble() * 55.0
+            val x0 = if (near) -14.0 else -dir * (180.0 + Random.nextDouble() * 80.0)
+            val z0 = if (near) 86.0 else 220.0 + Random.nextDouble() * 100.0
+            val xt = if (near) 44.0 else dir * (40.0 + Random.nextDouble() * 65.0)
+            val zt = if (near) 58.0 else 74.0 + Random.nextDouble() * 55.0
             return ShipState(
                 x = x0,
                 z = z0,
                 psi = atan2(xt - x0, zt - z0),
+                shipId = shipId,
                 fast = fast,
-                curve = if (near) -0.021 else dir * 0.015,
+                oarDeploy = if (wind < 0.18) 1.0 else 0.0,
+                curve = if (near) -0.014 else dir * 0.015,
             )
         }
     }

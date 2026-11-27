@@ -399,6 +399,9 @@ fun SeaScreen(
                 onCityQueryChanged = viewModel::onCityQueryChanged,
                 onSearchCity = viewModel::onSearchCity,
                 onQualityChanged = viewModel::onQualityChanged,
+                onSelectShip = viewModel::onSelectShip,
+                onSelectShipRotationMode = viewModel::onSelectShipRotationMode,
+                onSelectShipQuality = viewModel::onSelectShipQuality,
             )
         }
     }

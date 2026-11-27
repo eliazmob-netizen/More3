@@ -212,6 +212,7 @@ private class GlRenderThread(
             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
                 throw IllegalStateException("eglMakeCurrent failed")
             }
+            EGL14.eglSwapInterval(eglDisplay, 1)
 
             // Immediately present deep-ocean frame before shader compilation
             GLES20.glClearColor(0.024f, 0.063f, 0.110f, 1.0f)
