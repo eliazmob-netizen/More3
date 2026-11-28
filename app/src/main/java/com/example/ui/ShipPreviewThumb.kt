@@ -93,10 +93,10 @@ fun ShipPreviewThumb(
             fun drawBillowSail(cx: Float, topY: Float, botY: Float, halfW: Float, heraldStar: Boolean) {
                 val p = Path().apply {
                     moveTo(cx - halfW, topY)
-                    quadraticTo(cx, topY - h * 0.018f, cx + halfW, topY)
-                    quadraticTo(cx + halfW * 1.15f, (topY + botY) * 0.5f, cx + halfW * 0.94f, botY)
-                    quadraticTo(cx, botY + h * 0.015f, cx - halfW * 0.94f, botY)
-                    quadraticTo(cx - halfW * 0.72f, (topY + botY) * 0.5f, cx - halfW, topY)
+                    quadraticBezierTo(cx, topY - h * 0.018f, cx + halfW, topY)
+                    quadraticBezierTo(cx + halfW * 1.15f, (topY + botY) * 0.5f, cx + halfW * 0.94f, botY)
+                    quadraticBezierTo(cx, botY + h * 0.015f, cx - halfW * 0.94f, botY)
+                    quadraticBezierTo(cx - halfW * 0.72f, (topY + botY) * 0.5f, cx - halfW, topY)
                     close()
                 }
                 drawPath(
@@ -126,13 +126,13 @@ fun ShipPreviewThumb(
             // Swan-winged hull with golden prow & tail
             val hull = Path().apply {
                 moveTo(w * 0.16f, wl - h * 0.16f) // swan tail
-                quadraticTo(w * 0.24f, wl - h * 0.09f, w * 0.32f, wl - h * 0.08f)
+                quadraticBezierTo(w * 0.24f, wl - h * 0.09f, w * 0.32f, wl - h * 0.08f)
                 lineTo(w * 0.72f, wl - h * 0.08f)
-                quadraticTo(w * 0.80f, wl - h * 0.11f, w * 0.83f, wl - h * 0.22f) // swan neck
-                quadraticTo(w * 0.86f, wl - h * 0.24f, w * 0.88f, wl - h * 0.20f) // beak
-                quadraticTo(w * 0.78f, wl + h * 0.03f, w * 0.68f, wl + h * 0.04f)
+                quadraticBezierTo(w * 0.80f, wl - h * 0.11f, w * 0.83f, wl - h * 0.22f) // swan neck
+                quadraticBezierTo(w * 0.86f, wl - h * 0.24f, w * 0.88f, wl - h * 0.20f) // beak
+                quadraticBezierTo(w * 0.78f, wl + h * 0.03f, w * 0.68f, wl + h * 0.04f)
                 lineTo(w * 0.28f, wl + h * 0.04f)
-                quadraticTo(w * 0.20f, wl + h * 0.01f, w * 0.16f, wl - h * 0.16f)
+                quadraticBezierTo(w * 0.20f, wl + h * 0.01f, w * 0.16f, wl - h * 0.16f)
                 close()
             }
             drawPath(hull, brush = Brush.verticalGradient(listOf(woodMain, woodDark), wl - h * 0.15f, wl + h * 0.05f))
@@ -141,8 +141,8 @@ fun ShipPreviewThumb(
             // Carved side wing & 7 golden rowing oars
             val wing = Path().apply {
                 moveTo(w * 0.40f, wl - h * 0.09f)
-                quadraticTo(w * 0.54f, wl - h * 0.16f, w * 0.66f, wl - h * 0.10f)
-                quadraticTo(w * 0.54f, wl - h * 0.05f, w * 0.40f, wl - h * 0.09f)
+                quadraticBezierTo(w * 0.54f, wl - h * 0.16f, w * 0.66f, wl - h * 0.10f)
+                quadraticBezierTo(w * 0.54f, wl - h * 0.05f, w * 0.40f, wl - h * 0.09f)
                 close()
             }
             drawPath(wing, color = Color(0xFFE7EEF7))
@@ -174,10 +174,10 @@ fun ShipPreviewThumb(
             val botY = h * 0.56f
             val sail = Path().apply {
                 moveTo(mastX - halfW, topY)
-                quadraticTo(mastX, topY - h * 0.02f, mastX + halfW, topY)
-                quadraticTo(mastX + halfW * 1.15f, (topY + botY) * 0.5f, mastX + halfW * 0.94f, botY)
-                quadraticTo(mastX, botY + h * 0.02f, mastX - halfW * 0.94f, botY)
-                quadraticTo(mastX - halfW * 0.7f, (topY + botY) * 0.5f, mastX - halfW, topY)
+                quadraticBezierTo(mastX, topY - h * 0.02f, mastX + halfW, topY)
+                quadraticBezierTo(mastX + halfW * 1.15f, (topY + botY) * 0.5f, mastX + halfW * 0.94f, botY)
+                quadraticBezierTo(mastX, botY + h * 0.02f, mastX - halfW * 0.94f, botY)
+                quadraticBezierTo(mastX - halfW * 0.7f, (topY + botY) * 0.5f, mastX - halfW, topY)
                 close()
             }
             drawPath(
@@ -197,13 +197,13 @@ fun ShipPreviewThumb(
             // Compact swan boat hull
             val hull = Path().apply {
                 moveTo(w * 0.23f, wl - h * 0.13f)
-                quadraticTo(w * 0.31f, wl - h * 0.07f, w * 0.37f, wl - h * 0.07f)
+                quadraticBezierTo(w * 0.31f, wl - h * 0.07f, w * 0.37f, wl - h * 0.07f)
                 lineTo(w * 0.68f, wl - h * 0.07f)
-                quadraticTo(w * 0.75f, wl - h * 0.10f, w * 0.77f, wl - h * 0.19f)
-                quadraticTo(w * 0.80f, wl - h * 0.21f, w * 0.82f, wl - h * 0.17f)
-                quadraticTo(w * 0.74f, wl + h * 0.03f, w * 0.64f, wl + h * 0.04f)
+                quadraticBezierTo(w * 0.75f, wl - h * 0.10f, w * 0.77f, wl - h * 0.19f)
+                quadraticBezierTo(w * 0.80f, wl - h * 0.21f, w * 0.82f, wl - h * 0.17f)
+                quadraticBezierTo(w * 0.74f, wl + h * 0.03f, w * 0.64f, wl + h * 0.04f)
                 lineTo(w * 0.34f, wl + h * 0.04f)
-                quadraticTo(w * 0.26f, wl + h * 0.01f, w * 0.23f, wl - h * 0.13f)
+                quadraticBezierTo(w * 0.26f, wl + h * 0.01f, w * 0.23f, wl - h * 0.13f)
                 close()
             }
             drawPath(hull, brush = Brush.verticalGradient(listOf(woodMain, woodDark), wl - h * 0.14f, wl + h * 0.05f))
