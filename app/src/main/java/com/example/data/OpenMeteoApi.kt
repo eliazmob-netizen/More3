@@ -1,17 +1,14 @@
 package com.example.data
 
 import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
 import retrofit2.http.GET
 import retrofit2.http.Query
 
-@JsonClass(generateAdapter = true)
 data class ForecastResponse(
     @Json(name = "utc_offset_seconds") val utcOffsetSeconds: Int? = null,
     @Json(name = "current") val current: CurrentWeather? = null,
 )
 
-@JsonClass(generateAdapter = true)
 data class CurrentWeather(
     @Json(name = "weather_code") val weatherCode: Int = 0,
     @Json(name = "temperature_2m") val temperature2m: Double? = null,
@@ -24,12 +21,10 @@ data class CurrentWeather(
     @Json(name = "precipitation") val precipitation: Double = 0.0,
 )
 
-@JsonClass(generateAdapter = true)
 data class GeocodingResponse(
     @Json(name = "results") val results: List<GeocodingResult>? = null,
 )
 
-@JsonClass(generateAdapter = true)
 data class GeocodingResult(
     @Json(name = "name") val name: String,
     @Json(name = "latitude") val latitude: Double,

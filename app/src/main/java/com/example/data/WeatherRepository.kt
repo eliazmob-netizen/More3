@@ -2,6 +2,7 @@ package com.example.data
 
 import com.example.simulation.AtmosphereMath
 import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
@@ -34,7 +35,9 @@ class WeatherRepository {
         .writeTimeout(9, TimeUnit.SECONDS)
         .build()
 
-    private val moshi = Moshi.Builder().build()
+    private val moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
 
     private val forecastApi: OpenMeteoForecastApi = Retrofit.Builder()
         .baseUrl("https://api.open-meteo.com/")

@@ -51,7 +51,11 @@ void main() {
 """
 
     const val FRAGMENT_SHADER = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
+#else
+precision mediump float;
+#endif
 
 varying vec3 vWorldPos;
 varying vec3 vNormal;
