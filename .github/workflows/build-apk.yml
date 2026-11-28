@@ -46,7 +46,7 @@ jobs:
           echo "### Ошибка сборки APK" >> "$GITHUB_STEP_SUMMARY"
           if [ -f build.log ]; then
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            grep -nE "^e: |FAILURE:|What went wrong:|Execution failed for task|Caused by:" build.log | head -n 40 >> "$GITHUB_STEP_SUMMARY" || true
+            grep -n -A 4 -E "^e: |FAILURE:|What went wrong:|Execution failed for task|Caused by:" build.log | head -n 60 >> "$GITHUB_STEP_SUMMARY" || true
             echo "--- Tail of build.log ---" >> "$GITHUB_STEP_SUMMARY"
             tail -n 80 build.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"

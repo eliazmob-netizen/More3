@@ -338,7 +338,7 @@ class OverlayCanvasRenderer {
             if (t >= 1.0) continue
             val pC = proj(sp.x, -4.48 + s.bob * 0.6, sp.z)
             val radX = max(1.2, (0.35 + t * 1.45) * pC[2]).toFloat()
-            val radY = max(0.5, radX * 0.36f)
+            val radY = max(0.5f, radX * 0.36f)
             val alpha = (1.0 - t) * (1.0 - t) * 0.34
             if (alpha < 0.01) continue
             strokePaint.color = argb(fc, alpha)
