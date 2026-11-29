@@ -101,6 +101,27 @@ enum class WallpaperScrollMode {
     PANORAMA,
 }
 
+enum class PresetId(val id: String) {
+    AUTO_FULL("auto_full"),
+    AUTO_CLEAR_TIME("auto_clear_time"),
+    CLEAR_NOON("clear_noon"),
+    DAILY_SUNSET("daily_sunset"),
+    MANUAL("manual"),
+    CUSTOM_1("custom_1"),
+    CUSTOM_2("custom_2"),
+    CUSTOM_3("custom_3");
+
+    val isCustom: Boolean
+        get() = this == CUSTOM_1 || this == CUSTOM_2 || this == CUSTOM_3
+}
+
+data class CustomPresetSlot(
+    val id: PresetId,
+    val name: String,
+    val saved: Boolean = false,
+    val snapshotJson: String = "",
+)
+
 data class SunTimes(
     val sunriseHours: Double,
     val sunsetHours: Double,
@@ -166,6 +187,7 @@ data class SeaState(
     val roll: Double = 0.0,
     val shipRel: Double? = 2.0,
     val qualityMode: QualityMode = QualityMode.AUTO,
+    val nightShade: Double = 0.0,
 )
 
 data class FrameParams(
@@ -201,6 +223,7 @@ data class FrameParams(
     val sunsetStrength: Double = 0.0,
     val sunsetPalette: SunsetPalette = SunsetPalettes.VARIANTS.getValue(SunsetVariantId.CORAL),
     val amb: DoubleArray = doubleArrayOf(0.1, 0.1, 0.1),
+    val nightShade: Double = 0.0,
 )
 
 data class LightModel(

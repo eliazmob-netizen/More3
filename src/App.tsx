@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ControlsDrawer } from './components/ControlsDrawer';
+import { GuideModal } from './components/GuideModal';
+import { PresetsModal } from './components/PresetsModal';
 import { SeaCanvas } from './components/SeaCanvas';
 import { WeatherHud } from './components/WeatherHud';
 import {
@@ -15,13 +17,17 @@ import {
 import {
   pickRandomSunset,
   resolveSunsetPalette,
+  SUNSET_VARIANT_ORDER,
   SUNSET_VARIANTS,
 } from './simulation/sunsets';
 import type {
+  CustomPresetSlot,
   FpsStats,
+  PresetId,
   SeaState,
   SunsetMode,
   SunsetPalette,
+  SunsetVariantId,
   WeatherPreset,
 } from './simulation/types';
 import {
@@ -30,7 +36,69 @@ import {
   searchOpenMeteoCity,
 } from './simulation/weatherApi';
 
-function loadShipPrefs(): Pick<SeaState, 'selectedShipId' | 'shipRotationMode' | 'shipQuality'> {
+const STORAGE_KEY_V2 = 'more3_web_prefs_v2';
+
+function currentEpochDay(): number {
+  return Math.floor(Date.now() / 86_400_000);
+}
+
+function defaultCustomSlots(): CustomPresetSlot[] {
+  return [
+    { id: 'custom_1', name: 'Пользовательский 1', saved: false, snapshot: null },
+    { id: 'custom_2', name: 'Пользовательский 2', saved: false, snapshot: null },
+    { id: 'custom_3', name: 'Пользовательский 3', saved: false, snapshot: null },
+  ];
+}
+
+function nextSunsetInOrder(current: SunsetVariantId): SunsetVariantId {
+  const idx = SUNSET_VARIANT_ORDER.indexOf(current);
+  if (idx < 0) return SUNSET_VARIANT_ORDER[0];
+  return SUNSET_VARIANT_ORDER[(idx + 1) % SUNSET_VARIANT_ORDER.length];
+}
+
+function buildPresetSnapshot(state: SeaState): Partial<SeaState> {
+  return {
+    t: state.t,
+    lat: state.lat,
+    lon: state.lon,
+    utcOffsetSeconds: state.utcOffsetSeconds,
+    cityName: state.cityName,
+    cam: state.cam,
+    camPitch: state.camPitch,
+    windDir: state.windDir,
+    wind: state.wind,
+    cloud: state.cloud,
+    cloudLow: state.cloudLow,
+    cloudMid: state.cloudMid,
+    cloudHigh: state.cloudHigh,
+    rain: state.rain,
+    fog: state.fog,
+    storm: state.storm,
+    realTime: state.realTime,
+    fastDay: state.fastDay,
+    lhOn: state.lhOn,
+    lhMode: state.lhMode,
+    shipOn: state.shipOn,
+    birdsOn: state.birdsOn,
+    dropsOn: state.dropsOn,
+    fastShip: state.fastShip,
+    autoMode: state.autoMode,
+    gyroMode: state.gyroMode,
+    scenicMoon: state.scenicMoon,
+    nightShade: state.nightShade,
+    scrollMode: state.scrollMode,
+    qualityMode: state.qualityMode,
+    colorProfile: state.colorProfile,
+    sunsetMode: state.sunsetMode,
+    activeSunsetId: state.activeSunsetId,
+    showWeatherHud: state.showWeatherHud,
+    selectedShipId: state.selectedShipId,
+    shipRotationMode: state.shipRotationMode,
+    shipQuality: state.shipQuality,
+  };
+}
+
+function loadLegacyShipPrefs(): Pick<SeaState, 'selectedShipId' | 'shipRotationMode' | 'shipQuality'> {
   try {
     const raw = localStorage.getItem('more3_ship_prefs');
     if (raw) {
@@ -48,29 +116,42 @@ function loadShipPrefs(): Pick<SeaState, 'selectedShipId' | 'shipRotationMode' |
   }
   return {
     selectedShipId: 'vingilot_large',
-    shipRotationMode: 'single',
+    shipRotationMode: 'random_all',
     shipQuality: 'auto',
   };
 }
 
-function createInitialSeaState(): SeaState {
+interface PersistedWebPrefs {
+  activePresetId: PresetId;
+  sunsetCycleDay: number;
+  customSlots: CustomPresetSlot[];
+  seaState: Partial<SeaState>;
+}
+
+function createInitialBundle(): {
+  seaState: SeaState;
+  activePresetId: PresetId;
+  sunsetCycleDay: number;
+  customSlots: CustomPresetSlot[];
+} {
   const lat = 55.75;
   const lon = 37.62;
   const doy = doyNow();
-  const cam = 263;
+  const cam = 260;
+  const camPitch = 5;
   const sunsetHour = findSunsetLighthouseHour(lat, doy, cam);
   const initialRandomId = pickRandomSunset();
   const palette = SUNSET_VARIANTS[initialRandomId];
-  const shipPrefs = loadShipPrefs();
+  const shipPrefs = loadLegacyShipPrefs();
 
-  return {
+  const baseState: SeaState = {
     t: sunsetHour,
     lat,
     lon,
     utcOffsetSeconds: null,
     cityName: '',
     cam,
-    camPitch: 0,
+    camPitch,
     windDir: 48,
     wind: palette.suggestedWind ?? 0.24,
     cloud: palette.suggestedCloud ?? 0.42,
@@ -94,6 +175,8 @@ function createInitialSeaState(): SeaState {
     autoMode: false,
     gyroMode: false,
     scenicMoon: true,
+    nightShade: 0,
+    scrollMode: 'fixed',
     qualityMode: 'auto',
     colorProfile: 'vivid',
     sunsetMode: 'random',
@@ -104,12 +187,62 @@ function createInitialSeaState(): SeaState {
     precipitationMm: 0,
     ...shipPrefs,
   };
+
+  let activePresetId: PresetId = 'daily_sunset';
+  let sunsetCycleDay = currentEpochDay();
+  let customSlots = defaultCustomSlots();
+
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_V2);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedWebPrefs>;
+      if (parsed.activePresetId) activePresetId = parsed.activePresetId;
+      if (typeof parsed.sunsetCycleDay === 'number') sunsetCycleDay = parsed.sunsetCycleDay;
+      if (Array.isArray(parsed.customSlots) && parsed.customSlots.length === 3) {
+        customSlots = parsed.customSlots;
+      }
+      if (parsed.seaState) {
+        Object.assign(baseState, parsed.seaState, { doy });
+      }
+    }
+  } catch {
+    // ignore storage failures
+  }
+
+  const today = currentEpochDay();
+  if (activePresetId === 'daily_sunset' && today > sunsetCycleDay) {
+    const nextVariant = nextSunsetInOrder(baseState.activeSunsetId);
+    const nextPalette = SUNSET_VARIANTS[nextVariant];
+    baseState.sunsetMode = 'random';
+    baseState.activeSunsetId = nextVariant;
+    baseState.t = findSunsetLighthouseHour(baseState.lat, doy, baseState.cam);
+    baseState.cloud = nextPalette.suggestedCloud ?? 0.36;
+    baseState.cloudLow = baseState.cloud * 0.72;
+    baseState.cloudMid = baseState.cloud * 0.92;
+    baseState.cloudHigh = baseState.cloud * 0.66;
+    baseState.wind = nextPalette.suggestedWind ?? 0.22;
+    baseState.fog = nextPalette.suggestedFog ?? 0;
+    baseState.rain = 0;
+    baseState.storm = 0;
+    sunsetCycleDay = today;
+  }
+
+  return { seaState: baseState, activePresetId, sunsetCycleDay, customSlots };
 }
 
 export default function App() {
-  const [seaState, setSeaState] = useState<SeaState>(() => createInitialSeaState());
+  const initialBundle = useMemo(() => createInitialBundle(), []);
+  const [seaState, setSeaState] = useState<SeaState>(initialBundle.seaState);
+  const [activePresetId, setActivePresetId] = useState<PresetId>(initialBundle.activePresetId);
+  const [sunsetCycleDay, setSunsetCycleDay] = useState<number>(initialBundle.sunsetCycleDay);
+  const [customSlots, setCustomSlots] = useState<CustomPresetSlot[]>(initialBundle.customSlots);
+  const [exploreLook, setExploreLook] = useState<{ yaw: number; pitch: number }>({ yaw: 0, pitch: 0 });
+  const [isFramingHomeCenter, setIsFramingHomeCenter] = useState(false);
+
   const [timeRevision, setTimeRevision] = useState(1);
   const [spawnShipRequest, setSpawnShipRequest] = useState(0);
+  const [showPresetsMenu, setShowPresetsMenu] = useState(true);
+  const [showGuideModal, setShowGuideModal] = useState(false);
   const [isControlsOpen, setIsControlsOpen] = useState(false);
   const [showFps, setShowFps] = useState(false);
   const [cityQuery, setCityQuery] = useState('');
@@ -145,18 +278,17 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(
-        'more3_ship_prefs',
-        JSON.stringify({
-          selectedShipId: seaState.selectedShipId,
-          shipRotationMode: seaState.shipRotationMode,
-          shipQuality: seaState.shipQuality,
-        }),
-      );
+      const payload: PersistedWebPrefs = {
+        activePresetId,
+        sunsetCycleDay,
+        customSlots,
+        seaState: buildPresetSnapshot(seaState),
+      };
+      localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(payload));
     } catch {
       // ignore storage failures
     }
-  }, [seaState.selectedShipId, seaState.shipRotationMode, seaState.shipQuality]);
+  }, [activePresetId, sunsetCycleDay, customSlots, seaState]);
 
   const applyLiveWeather = useCallback(async (lat: number, lon: number, cityOverride?: string) => {
     try {
@@ -515,22 +647,243 @@ export default function App() {
     setTimeRevision((r) => r + 1);
   }, [stopAutoWeather]);
 
-  const handleDragLook = useCallback((dx: number, dy: number) => {
-    setSeaState((prev) => {
-      const nextCam = (((prev.cam - dx * 0.22) % 360) + 360) % 360;
-      const nextPitch = clamp(prev.camPitch + dy * 0.12, -30, 30);
-      const nextWindDir = (((prev.windDir - prev.cam + nextCam) % 360) + 360) % 360;
-      return {
-        ...prev,
-        cam: nextCam,
-        camPitch: nextPitch,
-        windDir: nextWindDir,
-      };
-    });
-  }, []);
+  const handleSelectPreset = useCallback(
+    async (id: PresetId) => {
+      setExploreLook({ yaw: 0, pitch: 0 });
+      setIsFramingHomeCenter(false);
+      setActivePresetId(id);
+
+      if (id === 'manual') {
+        setShowPresetsMenu(false);
+        setIsControlsOpen(true);
+        return;
+      }
+
+      if (id === 'custom_1' || id === 'custom_2' || id === 'custom_3') {
+        const slot = customSlots.find((c) => c.id === id);
+        if (!slot?.saved || !slot.snapshot) return;
+        stopAutoWeather();
+        setSeaState((prev) => ({
+          ...prev,
+          ...slot.snapshot,
+          doy: doyNow(),
+        }));
+        setTimeRevision((r) => r + 1);
+        setShowPresetsMenu(false);
+        setIsControlsOpen(false);
+        return;
+      }
+
+      stopAutoWeather();
+      const doy = doyNow();
+
+      if (id === 'auto_full') {
+        setSeaState((prev) => ({
+          ...prev,
+          cam: 260,
+          camPitch: 5,
+          scrollMode: 'fixed',
+          lhOn: true,
+          lhMode: 'fast',
+          shipOn: true,
+          shipRotationMode: 'random_all',
+          autoMode: true,
+          realTime: true,
+          fastDay: false,
+          sunsetMode: 'auto',
+          doy,
+        }));
+        setShowPresetsMenu(false);
+        setIsControlsOpen(false);
+        setSpawnShipRequest((s) => s + 1);
+        setSourceStatus('Определяю местоположение…');
+        const coords = await getBrowserLocation();
+        const targetLat = coords?.lat ?? seaState.lat;
+        const targetLon = coords?.lon ?? seaState.lon;
+        await applyLiveWeather(targetLat, targetLon);
+        autoTimerRef.current = window.setInterval(() => {
+          void applyLiveWeather(targetLat, targetLon);
+        }, 600_000);
+        return;
+      }
+
+      if (id === 'auto_clear_time') {
+        setSeaState((prev) => ({
+          ...prev,
+          cam: 260,
+          camPitch: 5,
+          scrollMode: 'fixed',
+          autoMode: false,
+          realTime: true,
+          fastDay: false,
+          t: hoursNow(prev.utcOffsetSeconds),
+          wind: 0.16,
+          cloud: 0.25,
+          cloudLow: 0.18,
+          cloudMid: 0.24,
+          cloudHigh: 0.16,
+          rain: 0,
+          fog: 0,
+          storm: 0,
+          sunsetMode: 'auto',
+          lhOn: true,
+          shipOn: true,
+          shipRotationMode: 'random_all',
+          doy,
+        }));
+        setTimeRevision((r) => r + 1);
+        setShowPresetsMenu(false);
+        setIsControlsOpen(false);
+        return;
+      }
+
+      if (id === 'clear_noon') {
+        setSeaState((prev) => ({
+          ...prev,
+          cam: 260,
+          camPitch: 5,
+          scrollMode: 'fixed',
+          autoMode: false,
+          realTime: false,
+          fastDay: false,
+          t: 12.0,
+          wind: 0.16,
+          cloud: 0.25,
+          cloudLow: 0.18,
+          cloudMid: 0.24,
+          cloudHigh: 0.16,
+          rain: 0,
+          fog: 0,
+          storm: 0,
+          sunsetMode: 'auto',
+          lhOn: true,
+          shipOn: true,
+          shipRotationMode: 'random_all',
+          doy,
+        }));
+        setTimeRevision((r) => r + 1);
+        setShowPresetsMenu(false);
+        setIsControlsOpen(false);
+        return;
+      }
+
+      if (id === 'daily_sunset') {
+        const nextId = nextSunsetInOrder(seaState.activeSunsetId);
+        const palette = SUNSET_VARIANTS[nextId];
+        const targetCam = 260;
+        const targetHour = findSunsetLighthouseHour(seaState.lat, doy, targetCam);
+        const cloud = palette.suggestedCloud ?? 0.36;
+        setSunsetCycleDay(currentEpochDay());
+        setSeaState((prev) => ({
+          ...prev,
+          cam: targetCam,
+          camPitch: 5,
+          scrollMode: 'fixed',
+          autoMode: false,
+          realTime: false,
+          fastDay: false,
+          sunsetMode: 'random',
+          activeSunsetId: nextId,
+          t: targetHour,
+          cloud,
+          cloudLow: cloud * 0.72,
+          cloudMid: cloud * 0.92,
+          cloudHigh: cloud * 0.66,
+          wind: palette.suggestedWind ?? 0.22,
+          fog: palette.suggestedFog ?? 0,
+          rain: 0,
+          storm: 0,
+          lhOn: true,
+          shipOn: true,
+          shipRotationMode: 'random_all',
+          doy,
+        }));
+        setTimeRevision((r) => r + 1);
+        setSpawnShipRequest((s) => s + 1);
+        setShowPresetsMenu(false);
+        setIsControlsOpen(false);
+      }
+    },
+    [applyLiveWeather, customSlots, seaState.activeSunsetId, seaState.lat, seaState.lon, stopAutoWeather],
+  );
+
+  const handleSaveCustomSlot = useCallback(
+    (id: CustomPresetSlot['id']) => {
+      const snapshot = buildPresetSnapshot(seaState);
+      setCustomSlots((prev) =>
+        prev.map((slot) => (slot.id === id ? { ...slot, saved: true, snapshot } : slot)),
+      );
+      setActivePresetId(id);
+    },
+    [seaState],
+  );
+
+  const handleRenameCustomSlot = useCallback(
+    (id: CustomPresetSlot['id'], newName: string) => {
+      setCustomSlots((prev) =>
+        prev.map((slot) => (slot.id === id ? { ...slot, name: newName } : slot)),
+      );
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (activePresetId !== 'daily_sunset') return;
+    const id = window.setInterval(() => {
+      const today = currentEpochDay();
+      if (today > sunsetCycleDay) {
+        setSunsetCycleDay(today);
+        setSeaState((prev) => {
+          const nextVariant = nextSunsetInOrder(prev.activeSunsetId);
+          const pal = SUNSET_VARIANTS[nextVariant];
+          const cloud = pal.suggestedCloud ?? 0.36;
+          return {
+            ...prev,
+            sunsetMode: 'random',
+            activeSunsetId: nextVariant,
+            t: findSunsetLighthouseHour(prev.lat, doyNow(), prev.cam),
+            cloud,
+            cloudLow: cloud * 0.72,
+            cloudMid: cloud * 0.92,
+            cloudHigh: cloud * 0.66,
+            wind: pal.suggestedWind ?? 0.22,
+            fog: pal.suggestedFog ?? 0,
+            rain: 0,
+            storm: 0,
+          };
+        });
+        setTimeRevision((r) => r + 1);
+      }
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [activePresetId, sunsetCycleDay]);
+
+  const handleDragLook = useCallback(
+    (dx: number, dy: number) => {
+      if (isFramingHomeCenter) {
+        setSeaState((prev) => {
+          const nextCam = (((prev.cam - dx * 0.22) % 360) + 360) % 360;
+          const nextPitch = clamp(prev.camPitch + dy * 0.12, -30, 30);
+          const nextWindDir = (((prev.windDir - prev.cam + nextCam) % 360) + 360) % 360;
+          return {
+            ...prev,
+            cam: nextCam,
+            camPitch: nextPitch,
+            windDir: nextWindDir,
+          };
+        });
+      } else {
+        setExploreLook((prev) => ({
+          yaw: (((prev.yaw - dx * 0.22) % 360) + 360) % 360,
+          pitch: clamp(prev.pitch + dy * 0.12, -30, 30),
+        }));
+      }
+    },
+    [isFramingHomeCenter],
+  );
 
   const handleDoubleTapReset = useCallback(() => {
-    setSeaState((prev) => ({ ...prev, camPitch: 0 }));
+    setExploreLook({ yaw: 0, pitch: 0 });
   }, []);
 
   const handleTelemetry = useCallback(
@@ -541,11 +894,13 @@ export default function App() {
   );
 
   const isSunsetActive = telemetry.elDeg > -6 && telemetry.elDeg < 15;
+  const isExploring = Math.abs(exploreLook.yaw) > 0.2 || Math.abs(exploreLook.pitch) > 0.2;
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#06101c]">
       <SeaCanvas
         seaState={seaState}
+        exploreLook={exploreLook}
         timeRevision={timeRevision}
         spawnShipRequest={spawnShipRequest}
         onDragLook={handleDragLook}
@@ -572,7 +927,23 @@ export default function App() {
         cityQuery={cityQuery}
         isSearchingCity={isSearchingCity}
         isOpen={isControlsOpen}
-        onToggleOpen={() => setIsControlsOpen((v) => !v)}
+        isFramingHomeCenter={isFramingHomeCenter}
+        isExploring={isExploring}
+        onToggleOpen={() => {
+          setIsControlsOpen((v) => !v);
+          setIsFramingHomeCenter(false);
+        }}
+        onOpenPresets={() => setShowPresetsMenu(true)}
+        onOpenGuide={() => setShowGuideModal(true)}
+        onToggleFramingHomeCenter={() => {
+          setExploreLook({ yaw: 0, pitch: 0 });
+          setIsFramingHomeCenter((v) => {
+            const next = !v;
+            if (next) setIsControlsOpen(false);
+            return next;
+          });
+        }}
+        onResetExplore={handleDoubleTapReset}
         onToggleFps={() => setShowFps((v) => !v)}
         onAutoWeather={handleToggleAutoWeather}
         onSelectSunsetMode={handleSelectSunsetMode}
@@ -594,6 +965,25 @@ export default function App() {
         onUpdateState={handleUpdateState}
         onCityQueryChange={setCityQuery}
         onSearchCity={handleSearchCity}
+      />
+
+      <PresetsModal
+        isOpen={showPresetsMenu}
+        activePresetId={activePresetId}
+        customSlots={customSlots}
+        onClose={() => setShowPresetsMenu(false)}
+        onSelectPreset={(id) => {
+          void handleSelectPreset(id);
+        }}
+        onSaveCustomSlot={handleSaveCustomSlot}
+        onRenameCustomSlot={handleRenameCustomSlot}
+        onOpenGuide={() => setShowGuideModal(true)}
+      />
+
+      <GuideModal
+        isOpen={showGuideModal}
+        onClose={() => setShowGuideModal(false)}
+        onOpenPresets={() => setShowPresetsMenu(true)}
       />
     </main>
   );

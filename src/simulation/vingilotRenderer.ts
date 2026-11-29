@@ -1,3 +1,4 @@
+import { computeNormScale } from './atmosphere';
 import { SHIP_QUALITY_SPECS, type FrameParams, type ShipId, type ShipQuality, type ShipState } from './types';
 import {
   buildVingilotLarge,
@@ -472,7 +473,9 @@ export class VingilotRenderer {
   ): void {
     const outMat = this.vpMat;
     const k = 1.15;
-    const aspY = 2.0 * (height / Math.max(2, width));
+    const normBase = computeNormScale(width, height);
+    const scaleX = 2.0 * (normBase / Math.max(2, width));
+    const scaleY = 2.0 * (normBase / Math.max(2, height));
     const cRl = Math.cos(rl);
     const sRl = Math.sin(rl);
     const txOff = -tiltX * 0.12;
@@ -483,23 +486,23 @@ export class VingilotRenderer {
     const depthA = (far + near) / (far - near);
     const depthB = (-2.0 * far * near) / (far - near);
 
-    outMat[0] = aspY * cRl * k;
-    outMat[1] = 2.0 * (-sRl * k);
+    outMat[0] = scaleX * cRl * k;
+    outMat[1] = scaleY * (-sRl * k);
     outMat[2] = 0;
     outMat[3] = 0;
 
-    outMat[4] = aspY * sRl * k;
-    outMat[5] = 2.0 * (cRl * k);
+    outMat[4] = scaleX * sRl * k;
+    outMat[5] = scaleY * (cRl * k);
     outMat[6] = 0;
     outMat[7] = 0;
 
-    outMat[8] = aspY * (cRl * txOff + sRl * tyOff);
-    outMat[9] = 2.0 * (-sRl * txOff + cRl * tyOff);
+    outMat[8] = scaleX * (cRl * txOff + sRl * tyOff);
+    outMat[9] = scaleY * (-sRl * txOff + cRl * tyOff);
     outMat[10] = depthA;
     outMat[11] = 1.0;
 
-    outMat[12] = aspY * (-sRl * k * camY);
-    outMat[13] = 2.0 * (-cRl * k * camY);
+    outMat[12] = scaleX * (-sRl * k * camY);
+    outMat[13] = scaleY * (-cRl * k * camY);
     outMat[14] = depthB;
     outMat[15] = 0;
   }
@@ -619,12 +622,13 @@ export class VingilotRenderer {
     gl.uniform3f(this.uLoc.uMoonDir, params.moon[0], params.moon[1], params.moon[2]);
 
     const nightF = params.night2;
+    const nightTone = clamp(1.0 + params.nightShade * 0.78, 0.24, 1.85);
     const ml = params.moonL;
     gl.uniform3f(
       this.uLoc.uMoonColor,
-      0.20 * ml + 0.04 * nightF,
-      0.27 * ml + 0.06 * nightF,
-      0.42 * ml + 0.12 * nightF,
+      (0.20 * ml + 0.04 * nightF) * nightTone,
+      (0.27 * ml + 0.06 * nightF) * nightTone,
+      (0.42 * ml + 0.12 * nightF) * nightTone,
     );
     gl.uniform3f(this.uLoc.uAmbientColor, ambientColor[0], ambientColor[1], ambientColor[2]);
 

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   bakeRow,
   clamp,
+  computeNormScale,
+  computeSingleScreenLutHalfAz,
   doyNow,
   frameParams,
   hoursNow,
@@ -38,6 +40,7 @@ import { VingilotRenderer } from '../simulation/vingilotRenderer';
 
 interface SeaCanvasProps {
   seaState: SeaState;
+  exploreLook: { yaw: number; pitch: number };
   timeRevision: number;
   spawnShipRequest: number;
   onDragLook: (dxDeg: number, dyDeg: number) => void;
@@ -47,6 +50,7 @@ interface SeaCanvasProps {
 
 export function SeaCanvas({
   seaState,
+  exploreLook,
   timeRevision,
   spawnShipRequest,
   onDragLook,
@@ -58,6 +62,8 @@ export function SeaCanvas({
 
   const stateRef = useRef(seaState);
   stateRef.current = seaState;
+  const exploreRef = useRef(exploreLook);
+  exploreRef.current = exploreLook;
   const timeRevRef = useRef(timeRevision);
   const spawnRef = useRef(spawnShipRequest);
   const callbacksRef = useRef({ onDragLook, onDoubleTapReset, onTelemetry });
@@ -153,8 +159,10 @@ export function SeaCanvas({
       p: null as FrameParams | null,
       sun: null as [number, number, number] | null,
       ex: 1,
+      halfAz: 1.6,
       amb: [0.1, 0.1, 0.1] as [number, number, number],
     };
+    let activeHalfAz = 1.6;
     let curParams: FrameParams | null = null;
     let lightModel: LightModel | null = null;
 
@@ -210,18 +218,19 @@ export function SeaCanvas({
       resizeSceneBuffers();
     };
 
-    const bakeStart = (p: FrameParams) => {
+    const bakeStart = (p: FrameParams, halfAz: number) => {
       bk.p = p;
       bk.row = 0;
       bk.sun = [...p.sun] as [number, number, number];
       bk.ex = p.exp;
+      bk.halfAz = halfAz;
     };
 
     const bakeSlice = (budgetMs: number) => {
       if (bk.row >= LH || !bk.p || !gl || !lutTex) return;
       const t0 = performance.now();
       while (bk.row < LH && performance.now() - t0 < budgetMs) {
-        bakeRow(bk.p.sun, bk.p.exp, bk.buf, bk.row);
+        bakeRow(bk.p.sun, bk.p.exp, bk.buf, bk.row, bk.halfAz);
         bk.row++;
       }
       if (bk.row >= LH) {
@@ -234,19 +243,20 @@ export function SeaCanvas({
       }
     };
 
-    const updateSceneParams = (now: number, fullBake: boolean, camEff: number) => {
+    const updateSceneParams = (now: number, fullBake: boolean, camEff: number, targetHalfAz: number) => {
       const s = { ...stateRef.current, doy: doyNow(), flash, bolt };
       const p = frameParams(s, camEff, simHours, Date.now());
       const prevSun = bk.sun;
       const needBake =
         !prevSun ||
         Math.hypot(p.sun[0] - prevSun[0], p.sun[1] - prevSun[1], p.sun[2] - prevSun[2]) > 0.003 ||
-        Math.abs(p.exp / bk.ex - 1) > 0.04;
+        Math.abs(p.exp / bk.ex - 1) > 0.04 ||
+        Math.abs(targetHalfAz - bk.halfAz) > 0.05;
       if (fullBake) {
-        bakeStart(p);
+        bakeStart(p, targetHalfAz);
         bakeSlice(1e9);
       } else if (needBake && bk.row >= LH) {
-        bakeStart(p);
+        bakeStart(p, targetHalfAz);
       }
       const a = bk.amb;
       const l = (a[0] + a[1] + a[2]) / 3;
@@ -322,6 +332,7 @@ export function SeaCanvas({
         [
           'uRes', 'uTilt', 'uTime', 'uCloud', 'uWind', 'uRain', 'uFog', 'uFlash',
           'uMoonPh', 'uMoonL', 'uStar', 'uWDir', 'uStarRot', 'uBow', 'uBolt', 'uNight',
+          'uNightShade', 'uNormBase', 'uLutHalfAz', 'uSingleScreen', 'uViewBoundX',
           'uVivid', 'uSunsetStr', 'uObj', 'uLook', 'uLH', 'uCloudLayers', 'uNrm',
           'uSun', 'uSunL', 'uSunD', 'uMoon', 'uAmb', 'uPole',
           'uSunsetGlow', 'uSunsetZenith', 'uSunsetCloudWarm', 'uSunsetCloudCool', 'uSunsetWaterGlint', 'uSky',
@@ -382,8 +393,13 @@ export function SeaCanvas({
         setGlError(null);
         applyQuality(stateRef.current.qualityMode);
         resizeCanvas();
-        const camEff = (((stateRef.current.cam + gyroRef.current.yawG) % 360) + 360) % 360;
-        updateSceneParams(performance.now(), true, camEff);
+        const camEff = (((stateRef.current.cam + gyroRef.current.yawG + exploreRef.current.yaw) % 360) + 360) % 360;
+        const singleOpt =
+          stateRef.current.scrollMode === 'fixed' &&
+          !stateRef.current.gyroMode &&
+          Math.abs(wrapDeg(exploreRef.current.yaw)) < 2.0;
+        activeHalfAz = singleOpt ? computeSingleScreenLutHalfAz(cv.width, cv.height) : 1.6;
+        updateSceneParams(performance.now(), true, camEff, activeHalfAz);
         return true;
       } catch (err) {
         ready = false;
@@ -422,14 +438,19 @@ export function SeaCanvas({
         simHours = s.t;
       }
 
-      const camEff = (((s.cam + gyroRef.current.yawG) % 360) + 360) % 360;
-      if (Math.abs(wrapDeg(camEff - lastCamEff)) > 0.5) {
+      const camEff = (((s.cam + gyroRef.current.yawG + exploreRef.current.yaw) % 360) + 360) % 360;
+      const singleScreenActive =
+        s.scrollMode === 'fixed' && !s.gyroMode && Math.abs(wrapDeg(exploreRef.current.yaw)) < 2.0;
+      activeHalfAz = singleScreenActive ? computeSingleScreenLutHalfAz(cv.width, cv.height) : 1.6;
+
+      if (Math.abs(wrapDeg(camEff - lastCamEff)) > 0.5 || Math.abs(activeHalfAz - bk.halfAz) > 0.05) {
         lastCamEff = camEff;
         lutT = -9999;
       }
-      if (now - lutT > 120) {
+      const lutIntervalMs = singleScreenActive && !s.fastDay ? 280 : 120;
+      if (now - lutT > lutIntervalMs) {
         lutT = now;
-        updateSceneParams(now, false, camEff);
+        updateSceneParams(now, false, camEff, activeHalfAz);
       }
       bakeSlice(3);
 
@@ -492,7 +513,7 @@ export function SeaCanvas({
 
       const effTx = s.gyroMode ? 0 : tilt.x;
       const effTy = s.gyroMode ? 0 : tilt.y;
-      const pit = (clamp(gyroRef.current.pitG + s.camPitch, -35, 35) * Math.PI) / 180;
+      const pit = (clamp(gyroRef.current.pitG + s.camPitch + exploreRef.current.pitch, -35, 35) * Math.PI) / 180;
       const rollWave =
         Math.sin(timeSec * 0.45) * 0.04 * s.wind * s.wind * s.wind +
         (gyroRef.current.roll * Math.PI) / 180;
@@ -559,6 +580,8 @@ export function SeaCanvas({
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, nrmTex);
 
+      const sceneNormBase = computeNormScale(sw, sh);
+      const halfViewTanX = (0.5 * sw) / Math.max(2, sceneNormBase) / 1.15;
       gl.uniform2f(u1.uRes, sw, sh);
       gl.uniform2f(u1.uTilt, effTx, effTy);
       gl.uniform1f(u1.uTime, timeSec);
@@ -575,6 +598,11 @@ export function SeaCanvas({
       gl.uniform1f(u1.uBow, p.bow);
       gl.uniform1f(u1.uBolt, bolt);
       gl.uniform1f(u1.uNight, p.night2);
+      gl.uniform1f(u1.uNightShade, p.nightShade);
+      gl.uniform1f(u1.uNormBase, sceneNormBase);
+      gl.uniform1f(u1.uLutHalfAz, bk.halfAz);
+      gl.uniform1f(u1.uSingleScreen, singleScreenActive ? 1 : 0);
+      gl.uniform1f(u1.uViewBoundX, halfViewTanX + 0.16);
       gl.uniform1f(u1.uVivid, s.colorProfile === 'vivid' ? 1 : 0);
       gl.uniform1f(u1.uSunsetStr, p.sunsetStrength);
       gl.uniform3fv(u1.uObj, p.obj);

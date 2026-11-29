@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 class WeatherHudRenderer {
@@ -50,10 +51,11 @@ class WeatherHudRenderer {
         state: SeaState,
         simHours: Double,
         elDeg: Double,
+        screenHeight: Int = screenWidth,
     ): HudRenderResult {
-        val density = (screenWidth / 390f).coerceIn(1.2f, 3.6f)
+        val density = (min(screenWidth, screenHeight) / 390f).coerceIn(1.15f, 3.1f)
         val lines = formatLines(state, simHours, elDeg)
-        val key = "$screenWidth|${lines.first}|${lines.second}"
+        val key = "$screenWidth|$screenHeight|${lines.first}|${lines.second}"
 
         val existing = bitmap
         if (existing != null && key == lastKey) {
@@ -64,7 +66,7 @@ class WeatherHudRenderer {
         subPaint.textSize = 12.0f * density
         borderPaint.strokeWidth = max(1f, 1.0f * density)
 
-        val maxW = (screenWidth * 0.90f).roundToInt().coerceAtLeast(180)
+        val maxW = (min(screenWidth, (screenHeight * 1.35f).roundToInt()) * 0.90f).roundToInt().coerceAtLeast(180)
         val padX = 18f * density
         val padY = 10f * density
         val lineGap = 4f * density

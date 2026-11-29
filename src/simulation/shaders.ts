@@ -14,6 +14,7 @@ precision mediump float;
 
 uniform vec2 uRes, uTilt;
 uniform float uTime, uCloud, uWind, uRain, uFog, uFlash, uMoonPh, uMoonL, uStar, uWDir, uStarRot, uBow, uBolt, uNight, uVivid, uSunsetStr;
+uniform float uNightShade, uNormBase, uLutHalfAz, uSingleScreen, uViewBoundX;
 uniform vec3 uObj, uLook, uLH, uCloudLayers;
 uniform vec3 uSun, uSunL, uSunD, uMoon, uAmb, uPole;
 uniform vec3 uSunsetGlow, uSunsetZenith, uSunsetCloudWarm, uSunsetCloudCool, uSunsetWaterGlint;
@@ -43,10 +44,11 @@ float fbm(vec2 p) {
 }
 
 vec3 lut(vec3 d) {
-  float az = clamp(atan(d.x, d.z), -1.6, 1.6);
+  float halfAz = max(uLutHalfAz, 0.35);
+  float az = clamp(atan(d.x, d.z), -halfAz, halfAz);
   float el = asin(clamp(d.y, 0.0, 1.0));
   vec2 sz = vec2(64.0, 32.0);
-  vec2 tc = vec2(0.5 + az / 3.2, sqrt(el / 1.5707963)) * sz - 0.5;
+  vec2 tc = vec2(0.5 + az / (2.0 * halfAz), sqrt(el / 1.5707963)) * sz - 0.5;
   vec2 i = floor(tc), fr = tc - i;
   fr = fr * fr * fr * (fr * (fr * 6.0 - 15.0) + 10.0);
   vec3 c = texture2D(uSky, (i + fr + 0.5) / sz).rgb + (hash(gl_FragCoord.xy * 1.31) - 0.5) / 170.0;
@@ -70,7 +72,7 @@ vec3 starField(vec3 rd) {
     float h = hash3(id);
     vec3 o = vec3(hash3(id + 1.7), hash3(id + 3.1), hash3(id + 5.3)) - 0.5;
     float dd = length(f - o * 0.65);
-    float px = 58.0 * 1.85 / uRes.y;
+    float px = 58.0 * 1.85 / max(uNormBase, 2.0);
     float b = smoothstep(max(0.16, px), 0.0, dd) * step(0.964, h) * (0.45 + 0.85 * hash3(id + 9.1));
     float tw = 0.78 + 0.22 * sin(uTime * (2.4 + 1.8 * fract(h * 37.0)) + h * 60.0);
     float temp = hash3(id + 13.7);
@@ -86,7 +88,7 @@ vec3 starField(vec3 rd) {
     float h = hash3(id + 29.1);
     vec3 o = vec3(hash3(id + 2.3), hash3(id + 4.7), hash3(id + 7.9)) - 0.5;
     float dd = length(f - o * 0.62);
-    float px = 116.0 * 1.55 / uRes.y;
+    float px = 116.0 * 1.55 / max(uNormBase, 2.0);
     float b = smoothstep(max(0.18, px), 0.0, dd) * step(0.945, h) * (0.30 + 0.55 * hash3(id + 11.3));
     total += vec3(0.86, 0.92, 1.0) * b * 0.72;
   }
@@ -140,16 +142,17 @@ vec3 skyBase(vec3 rd) {
     c = mix(vec3(bl), c, 1.24);
   }
 
-  // Natural deep midnight indigo gradient at night so cloudy/clear nights aren't pitch black
+  // Natural deep midnight indigo gradient at night, adjustable with uNightShade (darker <-> lighter)
   if (uNight > 0.01) {
+    float nightTone = clamp(1.0 + uNightShade * 0.78, 0.24, 1.85);
     float h = clamp(rd.y, 0.0, 1.0);
-    vec3 nightZenith = vec3(0.012, 0.024, 0.062);
-    vec3 nightHorizon = vec3(0.036, 0.062, 0.128) * (1.0 + 0.35 * uCloud);
+    vec3 nightZenith = vec3(0.012, 0.024, 0.062) * nightTone;
+    vec3 nightHorizon = vec3(0.036, 0.062, 0.128) * nightTone * (1.0 + 0.35 * uCloud);
     vec3 nightSky = mix(nightHorizon, nightZenith, smoothstep(0.0, 0.55, h));
     // Subtle silver-blue lunar atmospheric scatter near the Moon
     float moonCos = max(dot(rd, uMoon), 0.0);
-    nightSky += vec3(0.06, 0.09, 0.16) * pow(moonCos, 3.0) * uMoonL * (0.6 + 0.4 * uCloud);
-    c = max(c, nightSky * uNight * (1.0 - 0.35 * uSunsetStr));
+    nightSky += vec3(0.06, 0.09, 0.16) * (0.65 + 0.35 * nightTone) * pow(moonCos, 3.0) * uMoonL * (0.6 + 0.4 * uCloud);
+    c = max(c * mix(1.0, nightTone, 0.45 * uNight), nightSky * uNight * (1.0 - 0.35 * uSunsetStr));
   }
 
   if (uSunsetStr > 0.01) {
@@ -262,13 +265,14 @@ vec4 clouds(vec3 rd) {
 
   // Beautiful Night Clouds: velvet indigo shadows + silver-blue moonlight rims + lighthouse glow
   if (uNight > 0.02) {
+    float nightTone = clamp(1.0 + uNightShade * 0.78, 0.24, 1.85);
     float dMoon = fbm((p + uMoon.xz * 0.05) * 1.4);
     float moonLit = clamp(0.55 + (f1 - dMoon) * 4.4, 0.0, 1.0);
     float moonCos = max(dot(rd, uMoon), 0.0);
     float thinEdge = (1.0 - thick * 0.72) * smoothstep(0.04, 0.45, a);
     float silverRim = pow(moonCos, 4.5) * thinEdge * 0.85 + pow(moonCos, 18.0) * (1.0 - 0.45 * thick) * 1.05;
-    vec3 nightBase = mix(vec3(0.018, 0.032, 0.072), vec3(0.052, 0.088, 0.165), moonLit * (1.0 - 0.45 * thick));
-    vec3 silverGlow = vec3(0.68, 0.82, 1.0) * (0.14 * moonLit + silverRim) * max(uMoonL, 0.25);
+    vec3 nightBase = mix(vec3(0.018, 0.032, 0.072), vec3(0.052, 0.088, 0.165), moonLit * (1.0 - 0.45 * thick)) * nightTone;
+    vec3 silverGlow = vec3(0.68, 0.82, 1.0) * (0.72 + 0.28 * nightTone) * (0.14 * moonLit + silverRim) * max(uMoonL, 0.25);
     vec3 nightCloud = nightBase + silverGlow;
 
     // Warm lighthouse atmospheric beam tint on low clouds near lighthouse
@@ -396,14 +400,18 @@ vec3 sky(vec3 rd, bool disk) {
 }
 
 vec4 objects(vec3 rd, out vec3 glow) {
+  glow = vec3(0.0);
+  if (uObj.x <= 0.5) return vec4(0.0);
+  if (uSingleScreen > 0.5 && abs(uLH.x) > uViewBoundX + 0.32) {
+    return vec4(0.0);
+  }
   float ax = atan(rd.x, rd.z), ay = asin(clamp(rd.y, -1.0, 1.0));
-  float pa = 1.3 / (uRes.y * 1.15);
+  float pa = 1.3 / (max(uNormBase, 2.0) * 1.15);
   vec3 col = vec3(0.0);
   float al = 0.0;
-  glow = vec3(0.0);
   float la = atan(uSun.x, uSun.z);
   vec3 hzc = skyBase(normalize(vec3(rd.x, 0.012, max(abs(rd.z), 0.1))));
-  if (uObj.x > 0.5) {
+  {
     float u = ax - uLH.x;
     if (abs(u) < 0.22 && ay < 0.16 && ay > -0.03) {
       float by = -0.0025, h = 0.07, w0 = 0.0072, w1 = 0.0048;
@@ -486,7 +494,9 @@ vec3 sea(vec3 ro, vec3 rd) {
   float t = ro.y / (-rd.y);
   vec2 gr;
   if (t < 500.0) {
+    int maxSteps = (uSingleScreen > 0.5 && t > 90.0) ? 2 : 3;
     for (int i = 0; i < 3; i++) {
+      if (i >= maxSteps) break;
       vec3 p = ro + rd * t;
       float h = swell(p.xz, gr);
       t += (p.y - h) / (-rd.y) * 0.9;
@@ -535,11 +545,12 @@ vec3 sea(vec3 ro, vec3 rd) {
     refl += moonSparkleCol * (1.55 * mSharp + 0.58 * mPath + 0.20 * mBroad) * mVis;
   }
 
-  // Deep ocean body & subsurface scattering (richer midnight indigo at night)
+  // Deep ocean body & subsurface scattering (richer midnight indigo at night, adjusted by uNightShade)
+  float nightTone = clamp(1.0 + uNightShade * 0.78, 0.24, 1.85);
   float sss = clamp(h0 * 0.7 + 0.45, 0.0, 1.0);
   vec3 deepWater = mix(vec3(0.01, 0.05, 0.075), vec3(0.006, 0.075, 0.14), uVivid);
   vec3 glowWater = mix(vec3(0.04, 0.16, 0.13), vec3(0.035, 0.25, 0.22), uVivid);
-  vec3 nightAmbient = vec3(0.015, 0.032, 0.068) * uNight * (0.65 + 0.35 * uMoonL);
+  vec3 nightAmbient = vec3(0.015, 0.032, 0.068) * nightTone * uNight * (0.65 + 0.35 * uMoonL);
   vec3 body = (deepWater + glowWater * sss) * (uAmb * 2.4 * (1.0 - 0.4 * uCloud - 0.35 * uRain) + uSunL * max(dot(n, uSun), 0.0) * 0.35 + nightAmbient);
 
   vec3 col = mix(body, refl, F);
@@ -552,7 +563,7 @@ vec3 sea(vec3 ro, vec3 rd) {
   float dayW2 = clamp((uSun.y + 0.03) / 0.20, 0.0, 1.0);
   float sunsetWarm2 = smoothstep(0.38, 0.02, uSun.y) * (1.0 - smoothstep(0.45, 0.85, uCloud));
   vec3 seaSun = mix(vec3(0.95, 0.97, 1.0) * dot(uSunL, vec3(0.30, 0.59, 0.11)), mix(uSunL, uSunsetWaterGlint, uSunsetStr * 0.65), sunsetWarm2);
-  vec3 nightFoam = vec3(0.24, 0.34, 0.50) * uNight * (0.4 + 0.6 * uMoonL);
+  vec3 nightFoam = vec3(0.24, 0.34, 0.50) * nightTone * uNight * (0.4 + 0.6 * uMoonL);
   vec3 foamC = (uAmb * 1.8 + mix(uSunL, seaSun, dayW2) * (0.25 + 0.5 * max(dot(n, uSun), 0.0)) + nightFoam) * 0.8;
   col = mix(col, foamC, foam * 0.8);
 
@@ -595,7 +606,8 @@ vec3 filmicTone(vec3 x) {
 }
 
 void main() {
-  vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
+  float normBase = max(uNormBase, 2.0);
+  vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / normBase;
   float sw = uWind * uWind * uWind;
   vec3 ro = vec3(0.0, 4.5 + sin(uTime * 0.6) * 0.7 * sw, 0.0);
   float rl = sin(uTime * 0.45) * 0.04 * sw + uLook.y;
@@ -622,7 +634,8 @@ void main() {
   }
 
   c += (hash(gl_FragCoord.xy + fract(uTime) * 91.0) - 0.5) * 0.018;
-  c *= 1.0 - 0.24 * smoothstep(0.5, 1.15, length(uv * vec2(0.9, 1.0)));
+  vec2 vigUv = gl_FragCoord.xy / uRes - 0.5;
+  c *= 1.0 - 0.22 * smoothstep(0.45, 0.85, length(vigUv));
   gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }
 `;

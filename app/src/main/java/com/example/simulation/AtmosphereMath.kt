@@ -33,6 +33,20 @@ object AtmosphereMath {
 
     fun clamp(v: Double, a: Double, b: Double): Double = min(b, max(a, v))
 
+    fun computeNormScale(width: Int, height: Int): Double {
+        val safeW = max(2, width).toDouble()
+        val safeH = max(2, height).toDouble()
+        val aspect = safeW / safeH
+        val t = clamp((aspect - 0.85) / 0.65, 0.0, 1.0)
+        return safeH * (1.0 - t) + safeW * 0.70 * t
+    }
+
+    fun computeSingleScreenLutHalfAz(width: Int, height: Int): Double {
+        val norm = computeNormScale(width, height)
+        val halfUvX = (0.5 * max(2, width).toDouble()) / norm
+        return clamp(atan2(halfUvX, 1.15) + 0.36, 0.56, 1.6)
+    }
+
     fun wrapDeg(a: Double): Double = ((a + 540.0) % 360.0 + 360.0) % 360.0 - 180.0
 
     fun formatHours(t: Double): String {
@@ -317,7 +331,7 @@ object AtmosphereMath {
 
     private val nightBias = doubleArrayOf(0.00022, 0.00038, 0.00105)
 
-    fun bakeRow(sd: DoubleArray, ex: Double, out: ByteArray, j: Int) {
+    fun bakeRow(sd: DoubleArray, ex: Double, out: ByteArray, j: Int, halfAz: Double = 1.6) {
         val highDayW = clamp((sd[1] - 0.08) * 5.2, 0.0, 1.0)
         val v = (j + 0.5) / LH
         val el = v * v * PI / 2.0
@@ -327,9 +341,10 @@ object AtmosphereMath {
         val expHorizon = exp(-el * 5.2) * highDayW
         val cTmp = DoubleArray(3)
         val pairTmp = DoubleArray(2)
+        val clampedHalfAz = clamp(halfAz, 0.35, 1.6)
 
         for (i in 0 until LW) {
-            val az = ((i + 0.5) / LW - 0.5) * 3.2
+            val az = ((i + 0.5) / LW - 0.5) * (2.0 * clampedHalfAz)
             atmosInto(sin(az) * cosEc, sinEc, cos(az) * cosEc, sd[0], sd[1], sd[2], cTmp, pairTmp)
             val o = (j * LW + i) * 4
             val lum = max(cTmp[0] * 0.3 + cTmp[1] * 0.59 + cTmp[2] * 0.11, 0.18 * highDayW)
@@ -464,6 +479,7 @@ object AtmosphereMath {
             flash = s.flash,
             sunsetStrength = sunsetStrength,
             sunsetPalette = sunsetPalette,
+            nightShade = clamp(s.nightShade, -1.0, 1.0),
         )
     }
 

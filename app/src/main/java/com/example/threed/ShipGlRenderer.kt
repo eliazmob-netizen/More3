@@ -308,8 +308,14 @@ class ShipGlRenderer(private val context: Context?) {
         GLES20.glUniform3f(uLoc.getValue("uMoonDir"), moonDir[0].toFloat(), moonDir[1].toFloat(), moonDir[2].toFloat())
 
         val nightF = params.night2.toFloat()
+        val nightTone = (1.0f + params.nightShade.toFloat() * 0.78f).coerceIn(0.24f, 1.85f)
         val ml = moonL.toFloat()
-        GLES20.glUniform3f(uLoc.getValue("uMoonColor"), 0.20f * ml + 0.04f * nightF, 0.27f * ml + 0.06f * nightF, 0.42f * ml + 0.12f * nightF)
+        GLES20.glUniform3f(
+            uLoc.getValue("uMoonColor"),
+            (0.20f * ml + 0.04f * nightF) * nightTone,
+            (0.27f * ml + 0.06f * nightF) * nightTone,
+            (0.42f * ml + 0.12f * nightF) * nightTone,
+        )
         GLES20.glUniform3f(uLoc.getValue("uAmbientColor"), ambientColor[0].toFloat(), ambientColor[1].toFloat(), ambientColor[2].toFloat())
 
         val spPal = params.sunsetPalette
@@ -446,7 +452,9 @@ class ShipGlRenderer(private val context: Context?) {
         outMat: FloatArray,
     ) {
         val k = 1.15f
-        val aspY = 2.0f * (height.toFloat() / width.coerceAtLeast(2).toFloat())
+        val normBase = AtmosphereMath.computeNormScale(width, height).toFloat()
+        val scaleX = 2.0f * (normBase / width.coerceAtLeast(2).toFloat())
+        val scaleY = 2.0f * (normBase / height.coerceAtLeast(2).toFloat())
         val cRl = cos(rl).toFloat()
         val sRl = sin(rl).toFloat()
         val txOff = (-tiltX * 0.12).toFloat()
@@ -458,23 +466,23 @@ class ShipGlRenderer(private val context: Context?) {
         val depthB = (-2.0f * far * near) / (far - near)
 
         // Column-major 4x4 matching SeaShaders.kt & OverlayCanvasRenderer.kt pixel-for-pixel
-        outMat[0] = aspY * cRl * k
-        outMat[1] = 2.0f * (-sRl * k)
+        outMat[0] = scaleX * cRl * k
+        outMat[1] = scaleY * (-sRl * k)
         outMat[2] = 0f
         outMat[3] = 0f
 
-        outMat[4] = aspY * sRl * k
-        outMat[5] = 2.0f * (cRl * k)
+        outMat[4] = scaleX * sRl * k
+        outMat[5] = scaleY * (cRl * k)
         outMat[6] = 0f
         outMat[7] = 0f
 
-        outMat[8] = aspY * (cRl * txOff + sRl * tyOff)
-        outMat[9] = 2.0f * (-sRl * txOff + cRl * tyOff)
+        outMat[8] = scaleX * (cRl * txOff + sRl * tyOff)
+        outMat[9] = scaleY * (-sRl * txOff + cRl * tyOff)
         outMat[10] = depthA
         outMat[11] = 1.0f
 
-        outMat[12] = aspY * (-sRl * k * camY)
-        outMat[13] = 2.0f * (-cRl * k * camY)
+        outMat[12] = scaleX * (-sRl * k * camY)
+        outMat[13] = scaleY * (-cRl * k * camY)
         outMat[14] = depthB
         outMat[15] = 0f
     }

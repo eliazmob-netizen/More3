@@ -23,6 +23,20 @@ export function clamp(v: number, a: number, b: number): number {
   return Math.min(b, Math.max(a, v));
 }
 
+export function computeNormScale(width: number, height: number): number {
+  const safeW = Math.max(2, width);
+  const safeH = Math.max(2, height);
+  const aspect = safeW / safeH;
+  const t = clamp((aspect - 0.85) / 0.65, 0, 1);
+  return safeH * (1 - t) + safeW * 0.7 * t;
+}
+
+export function computeSingleScreenLutHalfAz(width: number, height: number): number {
+  const norm = computeNormScale(width, height);
+  const halfUvX = (0.5 * Math.max(2, width)) / norm;
+  return clamp(Math.atan(halfUvX / 1.15) + 0.36, 0.56, 1.6);
+}
+
 export function wrapDeg(a: number): number {
   return ((((a + 540) % 360) + 360) % 360) - 180;
 }
@@ -312,6 +326,7 @@ export function bakeRow(
   ex: number,
   out: Uint8Array,
   j: number,
+  halfAz = 1.6,
 ): void {
   // Enable daytime sky-blue horizon mist cleanly once sun rises above ~5 deg (even winter noon at 55N)
   const highDayW = clamp((sd[1] - 0.08) * 5.2, 0.0, 1.0);
@@ -323,9 +338,10 @@ export function bakeRow(
   const expHorizon = Math.exp(-el * 5.2) * highDayW;
   const cTmp: [number, number, number] = [0, 0, 0];
   const pairTmp: [number, number] = [0, 0];
+  const span = clamp(halfAz, 0.45, 1.6) * 2.0;
 
   for (let i = 0; i < LW; i++) {
-    const az = ((i + 0.5) / LW - 0.5) * 3.2;
+    const az = ((i + 0.5) / LW - 0.5) * span;
     atmosInto(
       Math.sin(az) * cosEc,
       sinEc,
@@ -456,6 +472,7 @@ export function frameParams(
     lhFixedB,
     ship,
     night2: clamp((-elDeg + 0.5) / 5.5, 0, 1),
+    nightShade: clamp(s.nightShade, -1, 1),
     obj: [s.lhOn ? 1 : 0, s.shipOn ? 1 : 0, s.birdsOn ? 1 : 0],
     bolt: s.bolt,
     sun,

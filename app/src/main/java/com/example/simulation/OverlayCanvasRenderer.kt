@@ -93,6 +93,7 @@ class OverlayCanvasRenderer {
 
         val wF = width.toDouble()
         val hF = height.toDouble()
+        val normBase = AtmosphereMath.computeNormScale(width, height)
         val cRl = cos(view.rl)
         val sRl = sin(view.rl)
         val tanPit = tan(view.pit) * 1.15
@@ -102,9 +103,9 @@ class OverlayCanvasRenderer {
             val u = 1.15 * x / safeZ - view.tx * 0.12
             val v = 1.15 * y / safeZ + 0.10 - view.ty * 0.12 - tanPit
             return doubleArrayOf(
-                wF * 0.5 + (u * cRl + v * sRl) * hF,
-                hF * 0.5 - (-u * sRl + v * cRl) * hF,
-                1.15 / safeZ * hF,
+                wF * 0.5 + (u * cRl + v * sRl) * normBase,
+                hF * 0.5 - (-u * sRl + v * cRl) * normBase,
+                1.15 / safeZ * normBase,
             )
         }
 

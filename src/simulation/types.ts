@@ -5,6 +5,24 @@ export type ColorProfile = 'vivid' | 'real';
 export type ShipId = 'vingilot_large' | 'vingilot_mini';
 export type ShipRotationMode = 'single' | 'random_all';
 export type ShipQuality = 'auto' | 'low' | 'good' | 'best';
+export type WallpaperScrollMode = 'fixed' | 'panorama';
+
+export type PresetId =
+  | 'auto_full'
+  | 'auto_clear_time'
+  | 'clear_noon'
+  | 'daily_sunset'
+  | 'manual'
+  | 'custom_1'
+  | 'custom_2'
+  | 'custom_3';
+
+export interface CustomPresetSlot {
+  id: 'custom_1' | 'custom_2' | 'custom_3';
+  name: string;
+  saved: boolean;
+  snapshot: Partial<SeaState> | null;
+}
 
 export interface ShipCatalogEntry {
   id: ShipId;
@@ -94,6 +112,8 @@ export interface SeaState {
   autoMode: boolean;
   gyroMode: boolean;
   scenicMoon: boolean;
+  nightShade: number;
+  scrollMode: WallpaperScrollMode;
   qualityMode: QualityMode;
   colorProfile: ColorProfile;
   sunsetMode: SunsetMode;
@@ -135,6 +155,7 @@ export interface FrameParams {
   lhFixedB: number;
   ship: number;
   night2: number;
+  nightShade: number;
   obj: [number, number, number];
   bolt: number;
   sun: [number, number, number];
